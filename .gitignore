@@ -47,3 +47,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Servidor de notificaciones (Cloudflare)
+/backend/push-worker/.wrangler/
+/backend/push-worker/node_modules/
+*-firebase-adminsdk-*.json

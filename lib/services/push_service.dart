@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -44,6 +46,47 @@ class PushService {
   static final instancia = PushService._();
   static bool get disponible =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Servidor de envío (backend/push-worker, Cloudflare Workers).
+  static const urlServidor = String.fromEnvironment(
+    'PUSH_URL',
+    defaultValue: 'https://favores-usc-push.favores-usc.workers.dev',
+  );
+
+  /// Con el servidor activo, los avisos en segundo plano llegan por push y el
+  /// listener solo avisa con la app abierta (sin duplicados).
+  static const servidorActivo = bool.fromEnvironment(
+    'PUSH_SERVIDOR',
+    defaultValue: true,
+  );
+  static const _espera = Duration(seconds: 4);
+
+  /// Pide al servidor que envíe el push de una notificación recién creada.
+  /// Nunca rompe el flujo: si falla, el aviso sigue visible dentro de la app.
+  Future<void> pedirEnvio(String idNotificacion) async {
+    if (!disponible || !servidorActivo) return;
+    final cliente = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final idToken = await FirebaseAuth.instance.currentUser?.getIdToken();
+      if (idToken == null) return;
+      final peticion = await cliente.postUrl(
+        Uri.parse('$urlServidor/notificar'),
+      );
+      peticion.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $idToken')
+        ..contentType = ContentType.json;
+      peticion.write(jsonEncode({'id': idNotificacion}));
+      final r = await peticion.close().timeout(const Duration(seconds: 15));
+      await r.drain<void>();
+      if (r.statusCode != 200) {
+        debugPrint('El servidor de notificaciones respondió ${r.statusCode}.');
+      }
+    } catch (_) {
+      debugPrint('No se pudo pedir el envío de la notificación push.');
+    } finally {
+      cliente.close();
+    }
+  }
   bool _iniciado = false;
   bool _cerrando = false;
   Future<void> _cola = Future.value();
@@ -122,10 +165,20 @@ class PushService {
   Future<void> cerrarSesion() async {
     if (!disponible) return;
     _cerrando = true;
-    await _cola;
-    final token = await FirebaseMessaging.instance.getToken();
+    _registro = null;
+    // Cerrar sesión nunca debe fallar ni quedarse esperando por falta de
+    // internet: cada paso tiene tiempo límite y sus errores se ignoran.
+    try {
+      await _cola.timeout(_espera);
+    } catch (_) {}
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    await FirebaseMessaging.instance.deleteToken();
+    String? token;
+    try {
+      token = await FirebaseMessaging.instance.getToken().timeout(_espera);
+      await FirebaseMessaging.instance.deleteToken().timeout(_espera);
+    } catch (_) {
+      debugPrint('No se pudo revocar el token de notificaciones.');
+    }
     if (uid != null && token != null) {
       final id = const Uuid().v5(Namespace.url.value, token);
       try {
@@ -134,12 +187,12 @@ class PushService {
             .doc(uid)
             .collection('dispositivosPush')
             .doc(id)
-            .delete();
+            .delete()
+            .timeout(_espera);
       } catch (_) {
         // El token ya está revocado; el servidor limpiará el registro inválido.
         debugPrint('Pendiente limpiar el registro de notificaciones revocado.');
       }
     }
-    _registro = null;
   }
 }

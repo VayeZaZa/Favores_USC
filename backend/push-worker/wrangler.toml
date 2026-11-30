@@ -1,0 +1,9 @@
+name = "favores-usc-push"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+PROJECT_ID = "favores-u-s-c-r4lrye"
+
+# Secreto (no va en el repositorio):
+#   npx wrangler secret put FIREBASE_SA < cuenta-de-servicio.json

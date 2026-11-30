@@ -75,6 +75,8 @@ class NotificacionService with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Sin envío por servidor, este listener es quien avisa en segundo plano.
+    if (!PushService.servidorActivo) return;
     _filtro.cambiarVisibilidad(
       state == AppLifecycleState.resumed,
       DateTime.now(),
@@ -194,7 +196,7 @@ class NotificacionService with WidgetsBindingObserver {
     if (idDestinatario.isEmpty) return;
     try {
       final yo = FirebaseAuth.instance.currentUser?.uid;
-      await _col.add({
+      final doc = await _col.add({
         'idDestinatario': idDestinatario,
         'idEmisor': yo ?? '',
         'titulo': titulo,
@@ -204,6 +206,8 @@ class NotificacionService with WidgetsBindingObserver {
         'leida': false,
         'fecha': FieldValue.serverTimestamp(),
       });
+      // El servidor envía el push para que llegue aunque la app esté cerrada.
+      unawaited(PushService.instancia.pedirEnvio(doc.id));
     } catch (e) {
       debugPrint('No se pudo enviar la notificación: $e');
     }
