@@ -4,6 +4,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../config/app_constants.dart';
 import '../models/usuario_model.dart';
 import '../utils/validators.dart';
+import 'push_service.dart';
+import 'notificacion_service.dart';
 
 /// Autenticación de FAVORES USC (RF01, RF02, RN07).
 /// El registro está abierto (sin verificación de correo) para que los
@@ -136,7 +138,9 @@ class AuthService {
     return usuario;
   }
 
-  Future<void> _verificarBloqueo(DocumentReference<Map<String, dynamic>> ref) async {
+  Future<void> _verificarBloqueo(
+    DocumentReference<Map<String, dynamic>> ref,
+  ) async {
     try {
       final snap = await ref.get();
       final hasta = snap.data()?['bloqueadoHasta'];
@@ -153,11 +157,14 @@ class AuthService {
   }
 
   /// Suma un intento fallido y devuelve los intentos restantes.
-  Future<int> _registrarFallo(DocumentReference<Map<String, dynamic>> ref) async {
+  Future<int> _registrarFallo(
+    DocumentReference<Map<String, dynamic>> ref,
+  ) async {
     try {
       return await _firestore.runTransaction((tx) async {
         final snap = await tx.get(ref);
-        final actuales = (snap.data()?['intentosFallidos'] as num?)?.toInt() ?? 0;
+        final actuales =
+            (snap.data()?['intentosFallidos'] as num?)?.toInt() ?? 0;
         final nuevos = actuales + 1;
         if (nuevos >= AppConstants.maxIntentosFallidos) {
           tx.set(ref, {
@@ -198,6 +205,8 @@ class AuthService {
   }
 
   Future<void> cerrarSesion() async {
+    await PushService.instancia.cerrarSesion();
+    NotificacionService.instancia.detener();
     await _auth.signOut();
   }
 }

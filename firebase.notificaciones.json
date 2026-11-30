@@ -1,0 +1,8 @@
+{
+  "functions": [{
+    "source": "backend/notificaciones",
+    "codebase": "notificaciones",
+    "ignore": ["node_modules", ".git", "*.log", "test"]
+  }],
+  "firestore": { "rules": "firestore.rules" }
+}
