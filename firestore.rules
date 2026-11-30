@@ -58,6 +58,16 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Tokens privados: no se guardan en el perfil público del estudiante.
+    match /usuarios/{uid}/dispositivosPush/{id} {
+      allow read, delete: if sesion() && yo() == uid;
+      allow create, update: if sesion() && yo() == uid &&
+        request.resource.data.keys().hasOnly(['token', 'plataforma', 'actualizado']) &&
+        texto(request.resource.data.token, 1, 4096) &&
+        request.resource.data.plataforma == 'android' &&
+        request.resource.data.actualizado == request.time;
+    }
+
     // ---------- Favores ----------
     // Ciclo de vida: Publicado -> Aceptado -> Entregado, y Cancelado.
     //   Autor:    republica / aviso de 24 h (sigue Publicado); cancela (Publicado o Aceptado).

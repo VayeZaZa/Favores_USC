@@ -3,9 +3,13 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'gamificacion_service.dart';
+import 'push_service.dart';
+import '../utils/filtro_avisos.dart';
 
 /// Notificación dentro de la app (RF06, RF11, RF14, RF16).
 class NotificacionModel {
@@ -46,7 +50,7 @@ class NotificacionModel {
   }
 }
 
-class NotificacionService {
+class NotificacionService with WidgetsBindingObserver {
   NotificacionService._();
   static final NotificacionService instancia = NotificacionService._();
 
@@ -55,24 +59,95 @@ class NotificacionService {
   bool _localLista = false;
 
   /// Callback para abrir la pantalla correspondiente al tocar una notificación.
-  void Function(String tipo, String idReferencia)? alTocar;
+  void Function(String tipo, String idReferencia)? _alTocar;
+  DestinoPush? _aperturaPendiente;
+  final _filtro = FiltroAvisos(DateTime.now());
+  String? _uid;
+
+  set alTocar(void Function(String tipo, String idReferencia)? callback) {
+    _alTocar = callback;
+    final pendiente = _aperturaPendiente;
+    if (callback != null && pendiente != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => abrirPush(pendiente));
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _filtro.cambiarVisibilidad(
+      state == AppLifecycleState.resumed,
+      DateTime.now(),
+    );
+  }
+
+  void abrirPush(DestinoPush destino) {
+    if (FirebaseAuth.instance.currentUser?.uid != destino.uid) return;
+    if (_alTocar == null) {
+      _aperturaPendiente = destino;
+      return;
+    }
+    _aperturaPendiente = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (FirebaseAuth.instance.currentUser?.uid == destino.uid) {
+        _alTocar?.call(destino.tipo, destino.referencia);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void recibirPush(RemoteMessage mensaje) {
+    final destino = DestinoPush.leer(mensaje.data);
+    if (destino == null ||
+        destino.uid != _uid ||
+        !_filtro.aceptar(destino.id, mensaje.sentTime ?? DateTime.now())) {
+      return;
+    }
+    mostrarLocal(
+      NotificacionModel(
+        id: destino.id,
+        idDestinatario: destino.uid,
+        titulo: mensaje.notification?.title ?? 'Favores USC',
+        mensaje: mensaje.notification?.body ?? '',
+        tipo: destino.tipo,
+        idReferencia: destino.referencia,
+        leida: false,
+        fecha: DateTime.now(),
+      ),
+    );
+  }
 
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection('notificaciones');
 
   Future<void> inicializarLocal() async {
-    if (_localLista) return;
+    if (_localLista || kIsWeb) return;
     try {
-      const android = AndroidInitializationSettings('@drawable/ic_notificacion');
+      const android = AndroidInitializationSettings(
+        '@drawable/ic_notificacion',
+      );
       const ios = DarwinInitializationSettings();
       await _local.initialize(
         const InitializationSettings(android: android, iOS: ios),
         onDidReceiveNotificationResponse: (r) {
           final p = r.payload ?? '';
           final partes = p.split('|');
-          if (partes.length == 2) alTocar?.call(partes[0], partes[1]);
+          if (partes.length == 2) _alTocar?.call(partes[0], partes[1]);
         },
       );
+      WidgetsBinding.instance.addObserver(this);
+      await _local
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()
+          ?.createNotificationChannel(
+            const AndroidNotificationChannel(
+              'favores_usc',
+              'Favores USC',
+              description: 'Favores, objetos, chats y premios',
+              importance: Importance.high,
+            ),
+          );
       await _local
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
@@ -85,7 +160,7 @@ class NotificacionService {
   }
 
   Future<void> mostrarLocal(NotificacionModel n) async {
-    if (!_localLista) return;
+    if (!_localLista || _uid != n.idDestinatario) return;
     try {
       await _local.show(
         n.id.hashCode & 0x7fffffff,
@@ -154,10 +229,11 @@ class NotificacionService {
         .limit(100)
         .snapshots()
         .map((s) {
-          final lista = s.docs
-              .map((d) => NotificacionModel.fromMap(d.data(), d.id))
-              .toList()
-            ..sort((a, b) => b.fecha.compareTo(a.fecha));
+          final lista =
+              s.docs
+                  .map((d) => NotificacionModel.fromMap(d.data(), d.id))
+                  .toList()
+                ..sort((a, b) => b.fecha.compareTo(a.fecha));
           return lista;
         });
   }
@@ -179,27 +255,30 @@ class NotificacionService {
 
   // ---- Escucha global para avisos en el sistema mientras la app vive ----
   StreamSubscription? _sub;
-  final Set<String> _vistas = {};
-  bool _primeraCarga = true;
 
   void escuchar(String uid) {
+    _uid = uid;
+    PushService.instancia.activarSesion(uid);
     _sub?.cancel();
-    _vistas.clear();
-    _primeraCarga = true;
+    _filtro.limpiar();
     _sub = misNotificaciones(uid).listen((lista) {
       for (final n in lista) {
-        if (_vistas.contains(n.id)) continue;
-        _vistas.add(n.id);
-        // En la primera carga solo avisamos las no leídas de los últimos 2 min.
-        final reciente =
-            DateTime.now().difference(n.fecha) < const Duration(minutes: 2);
-        if (!n.leida && (!_primeraCarga || reciente)) mostrarLocal(n);
+        if (_uid != uid) continue;
+        // El sistema presenta los push en segundo plano. No repetir al regresar
+        // los documentos acumulados mientras Android suspendió el listener.
+        if (_filtro.aceptar(n.id, n.fecha, leida: n.leida)) {
+          mostrarLocal(n);
+        }
       }
-      _primeraCarga = false;
     }, onError: (e) => debugPrint('Error notificaciones: $e'));
   }
 
   void detener() {
+    _uid = null;
+    _alTocar = null;
+    _aperturaPendiente = null;
+    _filtro.limpiar();
+    if (_localLista) _local.cancelAll();
     _sub?.cancel();
     _sub = null;
   }
