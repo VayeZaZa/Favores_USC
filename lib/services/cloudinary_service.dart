@@ -7,11 +7,10 @@ import 'package:path_provider/path_provider.dart' as path_provider;
 import 'package:path/path.dart' as p;
 
 import '../config/app_constants.dart';
-import '../utils/favor_validators.dart';
+import '../widgets/selector_imagen.dart';
 
-/// Servicio para manejo de compresión de imágenes en el cliente y subida a Cloudinary (RF04, RNF02)
+/// Compresión de imágenes en el cliente y subida a Cloudinary (RF04, RNF02)
 class CloudinaryService {
-  // Ajustar con la configuración de Cloudinary del proyecto
   static const String _cloudName = 'ltg6anp0';
   static const String _uploadPreset = 'favores_preset';
 
@@ -21,107 +20,88 @@ class CloudinaryService {
     _cloudinary = CloudinaryPublic(_cloudName, _uploadPreset, cache: false);
   }
 
-  /// Comprime una imagen en el cliente antes de subirla para cumplir RNF02 (<2s respuesta, menor transferencia)
-  Future<File?> comprimirImagen(File file) async {
+  /// Comprime a JPG antes de subir (RNF02).
+  Future<File> comprimirImagen(File file) async {
     try {
       final tempDir = await path_provider.getTemporaryDirectory();
       final targetPath = p.join(
         tempDir.path,
-        'compressed_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        'compressed_${DateTime.now().microsecondsSinceEpoch}.jpg',
       );
-
-      final XFile? compressedXFile =
-          await FlutterImageCompress.compressAndGetFile(
-            file.absolute.path,
-            targetPath,
-            quality: 70, // Compresión balanceada de calidad/peso
-            minWidth: 1024,
-            minHeight: 1024,
-            format: CompressFormat.jpeg,
-          );
-
-      if (compressedXFile != null) {
-        return File(compressedXFile.path);
-      }
-      return file;
+      final XFile? comprimida = await FlutterImageCompress.compressAndGetFile(
+        file.absolute.path,
+        targetPath,
+        quality: 70,
+        minWidth: 1024,
+        minHeight: 1024,
+        format: CompressFormat.jpeg,
+      );
+      return comprimida != null ? File(comprimida.path) : file;
     } catch (e) {
       debugPrint('Error comprimiendo imagen: $e');
-      return file; // Si la compresión falla, retornar archivo original
+      return file;
     }
   }
 
-  /// Sube una lista de imágenes (máximo 3, RF04) a Cloudinary y retorna sus URLs secure_url
-  Future<List<String>> subirImagenesFavores(List<File> imagenes) async {
-    if (imagenes.isEmpty) return [];
+  Future<String> _subirArchivo(File archivo, String folder) async {
+    final bytes = await archivo.length();
+    if (bytes <= 0) throw Exception('La imagen está vacía.');
+    final comprimida = await comprimirImagen(archivo);
+    if (await comprimida.length() > AppConstants.maxFotoSizeMB * 1024 * 1024) {
+      throw Exception(
+        'La foto pesa más de ${AppConstants.maxFotoSizeMB} MB. Elige otra.',
+      );
+    }
+    try {
+      final r = await _cloudinary.uploadFile(
+        CloudinaryFile.fromFile(
+          comprimida.path,
+          resourceType: CloudinaryResourceType.Image,
+          folder: folder,
+        ),
+      );
+      if (r.secureUrl.isEmpty) throw Exception('URL vacía');
+      return r.secureUrl;
+    } catch (e) {
+      debugPrint('Error subiendo imagen a Cloudinary ($folder): $e');
+      throw Exception(
+        'No se pudo subir la foto. Revisa tu conexión e intenta de nuevo.',
+      );
+    }
+  }
 
+  /// Devuelve la URL a guardar: `lib:clave` para la biblioteca o la URL
+  /// segura de Cloudinary para archivos del celular.
+  Future<String> subirSeleccion(
+    ImagenSeleccionada imagen, {
+    String folder = 'favores_fotos',
+  }) async {
+    if (imagen.esBiblioteca) return imagen.lib!;
+    return _subirArchivo(imagen.archivo!, folder);
+  }
+
+  /// RF04: hasta 3 imágenes por favor.
+  Future<List<String>> subirImagenesFavores(
+    List<ImagenSeleccionada> imagenes,
+  ) async {
     if (imagenes.length > AppConstants.maxFotosFavor) {
       throw Exception('Solo se permiten máximo 3 fotos por favor.');
     }
-    // Validar todas antes de iniciar cualquier subida.
-    for (final imagen in imagenes) {
-      final error = FavorValidators.imagen(
-        ruta: imagen.path,
-        bytes: await imagen.length(),
-      );
-      if (error != null) throw Exception(error);
+    final urls = <String>[];
+    for (final img in imagenes) {
+      urls.add(await subirSeleccion(img, folder: 'favores_fotos'));
     }
-    final imagenesAProcesar = imagenes;
-    List<String> urlsGuardadas = [];
-
-    for (var i = 0; i < imagenesAProcesar.length; i++) {
-      File imagenAProcesar = imagenesAProcesar[i];
-
-      // Compresión previa en cliente (RNF02)
-      File? imagenComprimida = await comprimirImagen(imagenAProcesar);
-      imagenAProcesar = imagenComprimida ?? imagenAProcesar;
-
-      try {
-        CloudinaryResponse response = await _cloudinary.uploadFile(
-          CloudinaryFile.fromFile(
-            imagenAProcesar.path,
-            resourceType: CloudinaryResourceType.Image,
-            folder: 'favores_fotos',
-          ),
-        );
-
-        if (response.secureUrl.isNotEmpty) {
-          urlsGuardadas.add(response.secureUrl);
-        } else {
-          throw Exception(
-            'El servidor de imágenes no devolvió una URL válida.',
-          );
-        }
-      } catch (e) {
-        debugPrint('Error subiendo imagen $i a Cloudinary: $e');
-        throw Exception(
-          'No se pudo subir la foto ${i + 1}. Intenta publicar de nuevo.',
-        );
-      }
-    }
-
-    return urlsGuardadas;
+    return urls;
   }
 
-  /// Sube una única imagen de objeto o de prueba de reclamo con compresión (RF10, RF11, RNF02)
+  /// Compatibilidad: sube un archivo y devuelve null si falla.
   Future<String?> subirImagenObjeto(
     File imagen, {
     String folder = 'objetos_fotos',
   }) async {
     try {
-      // Compresión previa en cliente
-      File imagenAProcesar = (await comprimirImagen(imagen)) ?? imagen;
-
-      CloudinaryResponse response = await _cloudinary.uploadFile(
-        CloudinaryFile.fromFile(
-          imagenAProcesar.path,
-          resourceType: CloudinaryResourceType.Image,
-          folder: folder,
-        ),
-      );
-
-      return response.secureUrl.isNotEmpty ? response.secureUrl : null;
-    } catch (e) {
-      debugPrint('Error subiendo imagen a Cloudinary ($folder): $e');
+      return await _subirArchivo(imagen, folder);
+    } catch (_) {
       return null;
     }
   }

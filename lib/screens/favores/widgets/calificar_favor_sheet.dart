@@ -113,7 +113,7 @@ class _CalificarFavorSheetState extends State<CalificarFavorSheet> {
                       CircleAvatar(
                         radius: 35,
                         backgroundColor: AppTheme.accentColor,
-                        child: FavorAvatar(foto: widget.foto, radius: 31),
+                        child: FavorAvatar(foto: widget.foto, radius: 31, nombre: widget.nombre),
                       ),
                       const SizedBox(height: 10),
                       Text(

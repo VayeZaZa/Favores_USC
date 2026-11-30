@@ -1,348 +1,230 @@
 rules_version = '2';
 
-// Modelo actual de la app Flutter. Todos los accesos requieren una sesión.
-// usuarios/{uid}: perfil privado; uid/correo inmutables. No se asignan roles.
-// favores/{id}: UID y datos visibles de los participantes, estado y sala asociada.
-// objetos/{id}: dueño, reclamante opcional y Publicado -> Pendiente -> Confirmado -> Entregado.
-// chats/{id}/mensajes/{id}: dos participantes inmutables, vinculados a un caso.
-// calificaciones/{favorId_uid}: una evaluación por participante tras la entrega.
-// reportes/{id}: solo quien presenta un reporte puede leerlo.
-// El campo verificado del perfil no concede permisos. Las funciones de la app
-// exigen email_verified, salvo las tres cuentas de desarrollo listadas abajo.
+// Reglas de Favores USC (registro abierto, sin verificación de correo).
+// - Cualquier usuario con sesión puede ver perfiles públicos, favores y objetos.
+// - Cada quien edita sus datos personales; las estadísticas (puntos, promedio,
+//   contadores, insignias) las actualizan las acciones de los demás y solo
+//   pueden crecer.
+// - Favores y objetos solo cambian de estado segun su ciclo de vida.
+// - Chats y mensajes: solo sus 2 participantes; un chat cerrado no se reabre.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function sesionIniciada() { return request.auth != null; }
-    function cuentaInstitucional() {
-      return sesionIniciada() &&
-        request.auth.token.get('email', '').lower().matches('^[^@]+@usc[.]edu[.]co$');
+    function sesion() { return request.auth != null; }
+    function yo() { return request.auth.uid; }
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function soloCambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
     }
-    function cuentaVerificadaOExenta() {
-      return cuentaInstitucional() && (
-        request.auth.token.get('email_verified', false) == true ||
-        request.auth.token.get('email', '') in [
-          'alex@usc.edu.co',
-          'valeria@usc.edu.co',
-          'david@usc.edu.co'
-        ]
-      );
+    function noBaja(campo) {
+      return request.resource.data.get(campo, 0) >= resource.data.get(campo, 0);
     }
-    function autenticado() { return cuentaVerificadaOExenta(); }
-    // Permite leer/crear el propio perfil antes de verificar el correo.
-    // Las demás colecciones siguen exigiendo cuentaVerificadaOExenta().
-    function esPropietario(uid) { return cuentaInstitucional() && request.auth.uid == uid; }
-    function esAutor(valor) {
-      return autenticado() && (valor == request.auth.uid ||
-        valor == /databases/$(database)/documents/usuarios/$(request.auth.uid));
+
+    // ---------- Intentos de inicio de sesión (RF02, antes de autenticarse) ----------
+    match /intentosLogin/{correo} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasOnly(['intentosFallidos', 'bloqueadoHasta']) &&
+        request.resource.data.intentosFallidos is int &&
+        request.resource.data.intentosFallidos >= 0 && request.resource.data.intentosFallidos <= 10;
+      allow delete: if sesion() && request.auth.token.email == correo;
     }
-    function texto(valor, minimo, maximo) {
-      return valor is string && valor.size() >= minimo && valor.size() <= maximo;
+
+    // ---------- Usuarios ----------
+    function camposEstadisticas() {
+      return ['favoresCompletados', 'favoresPedidos', 'objetosDevueltos', 'puntos',
+        'promedio', 'promedioCalificacion', 'totalCalificaciones', 'sumaEstrellas', 'insignias'];
     }
-    function imagen(url) {
-      return texto(url, 0, 2048) && (url == '' || url.matches('https://[^ ]+'));
+    // Lo que otra persona puede sumarte en una sola escritura es, como mucho,
+    // lo que da una accion real (el tope de calificaciones cubre perfiles antiguos).
+    function sube(campo, tope) {
+      return noBaja(campo) &&
+        request.resource.data.get(campo, 0) - resource.data.get(campo, 0) <= tope;
     }
-    function imagenes(lista) {
-      return lista is list && lista.size() <= 3 &&
-        (lista.size() < 1 || imagen(lista[0])) &&
-        (lista.size() < 2 || imagen(lista[1])) &&
-        (lista.size() < 3 || imagen(lista[2]));
-    }
-    function insignias(lista) {
-      return lista is list && lista.size() <= 5 &&
-        (lista.size() < 1 || texto(lista[0], 1, 60)) &&
-        (lista.size() < 2 || texto(lista[1], 1, 60)) &&
-        (lista.size() < 3 || texto(lista[2], 1, 60)) &&
-        (lista.size() < 4 || texto(lista[3], 1, 60)) &&
-        (lista.size() < 5 || texto(lista[4], 1, 60));
-    }
-    function contador(valor) { return valor is int && valor >= 0 && valor <= 1000000; }
-    function perfilValido(d, uid) {
-      return d.keys().hasOnly(['uid', 'nombre', 'display_name', 'correo', 'email',
-          'telefono', 'phone_number', 'programa', 'semestre', 'verificado',
-          'intentosFallidos', 'bloqueadoHasta', 'tokenFCM', 'fotoPerfil',
-          'favoresCompletados', 'favoresDevueltos', 'favoresPedidos',
-          'objetosDevueltos', 'promedio', 'promedioCalificacion', 'insignias']) &&
-        d.uid == uid && texto(d.get('nombre', ''), 0, 120) &&
-        texto(d.get('display_name', ''), 0, 120) &&
-        texto(d.get('correo', ''), 0, 254) && texto(d.get('email', ''), 0, 254) &&
-        texto(d.get('telefono', ''), 0, 30) && texto(d.get('phone_number', ''), 0, 30) &&
-        texto(d.programa, 1, 120) && d.semestre is int && d.semestre >= 1 && d.semestre <= 20 &&
-        d.verificado is bool && contador(d.get('intentosFallidos', 0)) &&
-        (d.get('bloqueadoHasta', null) == null || d.bloqueadoHasta is timestamp) &&
-        (d.get('tokenFCM', null) == null || texto(d.tokenFCM, 0, 4096)) &&
-        imagen(d.get('fotoPerfil', '')) && insignias(d.get('insignias', [])) &&
-        contador(d.get('favoresCompletados', 0)) && contador(d.get('favoresDevueltos', 0)) &&
-        contador(d.get('favoresPedidos', 0)) && contador(d.get('objetosDevueltos', 0)) &&
-        d.get('promedio', 0) is number && d.get('promedio', 0) >= 0 && d.get('promedio', 0) <= 5 &&
-        d.get('promedioCalificacion', 0) is number &&
-        d.get('promedioCalificacion', 0) >= 0 && d.get('promedioCalificacion', 0) <= 5;
+    function estadisticasValidas() {
+      return sube('favoresCompletados', 1) && sube('favoresPedidos', 0) &&
+        sube('objetosDevueltos', 1) && sube('puntos', 30) &&
+        sube('totalCalificaciones', 2) && sube('sumaEstrellas', 10) &&
+        request.resource.data.get('promedio', 0) is number &&
+        request.resource.data.get('promedio', 0) >= 0 && request.resource.data.get('promedio', 0) <= 5 &&
+        request.resource.data.get('insignias', []) is list &&
+        request.resource.data.get('insignias', []).size() <= 30;
     }
     match /usuarios/{uid} {
-      allow read: if esPropietario(uid);
-      allow create: if esPropietario(uid) && perfilValido(request.resource.data, uid) &&
-        request.resource.data.correo == request.auth.token.email &&
-        request.resource.data.get('email', request.auth.token.email) == request.auth.token.email;
-      allow update: if esPropietario(uid) && perfilValido(request.resource.data, uid) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'uid', 'correo', 'email', 'promedio', 'promedioCalificacion']);
+      allow read: if sesion();
+      allow create: if sesion() && yo() == uid && request.resource.data.uid == uid;
+      allow update: if sesion() && request.resource.data.get('uid', uid) == uid && (
+        (yo() == uid && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid'])) ||
+        (yo() != uid && soloCambia(camposEstadisticas()) && estadisticasValidas())
+      );
       allow delete: if false;
     }
 
-    function favorValido(d) {
-      return d.keys().hasOnly(['id', 'idAutor', 'idAyudante', 'nombreAutor', 'fotoAutor',
-          'nombreAyudante', 'fotoAyudante', 'idChat', 'fechaAceptacion', 'fechaEntrega', 'tipo',
-          'tipoServicio', 'titulo', 'descripcion', 'ubicacion', 'pago', 'estado',
-          'urlFotos', 'fechaCreacion', 'soloLectura', 'yaAvisado', 'yaAvisado24h',
-          'calificacionHabilitada', 'calificadoPor']) &&
-        texto(d.get('id', ''), 0, 1500) &&
-        (d.idAutor is path || texto(d.idAutor, 1, 128)) &&
-        (d.get('idAyudante', null) == null || texto(d.idAyudante, 1, 128)) &&
-        texto(d.get('nombreAutor', ''), 0, 120) && imagen(d.get('fotoAutor', '')) &&
-        texto(d.get('nombreAyudante', ''), 0, 120) && imagen(d.get('fotoAyudante', '')) &&
-        texto(d.get('idChat', ''), 0, 1500) &&
-        d.get('fechaAceptacion', request.time) is timestamp &&
-        d.get('fechaEntrega', request.time) is timestamp &&
-        d.get('calificadoPor', []) is list && d.get('calificadoPor', []).size() <= 2 &&
-        texto(d.titulo, 1, 200) &&
-        texto(d.descripcion, 1, 5000) && texto(d.ubicacion, 1, 200) &&
-        texto(d.get('tipoServicio', d.get('tipo', '')), 1, 120) &&
-        texto(d.get('tipo', ''), 0, 120) &&
-        d.pago is int && d.pago >= 1000 && d.pago <= 10000000 &&
-        d.estado in ['Publicado', 'Aceptado', 'Entregado', 'Cancelado'] &&
-        imagenes(d.get('urlFotos', [])) && d.fechaCreacion is timestamp &&
-        d.get('soloLectura', false) is bool && d.get('yaAvisado', false) is bool &&
-        d.get('yaAvisado24h', false) is bool && d.get('calificacionHabilitada', false) is bool;
-    }
-    function identidadFavor(nombre, foto) {
-      let perfil = get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
-      let nombrePerfil = perfil.get('display_name', null);
-      return nombre == (nombrePerfil is string ? nombrePerfil : perfil.get('nombre', '')) &&
-        (foto == '' || foto == perfil.get('fotoPerfil', ''));
-    }
-    function salaNuevaDeFavor(d, id) {
-      let salaId = d.idChat;
-      let sala = /databases/$(database)/documents/chats/$(salaId);
-      return salaId.matches('[^/]+') && !exists(sala) &&
-        getAfter(sala).data.tipoReferencia == 'favor' &&
-        getAfter(sala).data.idReferencia == id &&
-        getAfter(sala).data.soloLectura == false &&
-        participantesFavorCorrectos(d, getAfter(sala).data.participantes);
-    }
-    function salaAnteriorCerrada(d) {
-      let salaId = d.get('idChat', '');
-      return salaId == '' ||
-        getAfter(/databases/$(database)/documents/chats/$(salaId)).data.soloLectura == true;
+    // ---------- Favores ----------
+    // Ciclo de vida: Publicado -> Aceptado -> Entregado, y Cancelado.
+    //   Autor:    republica / aviso de 24 h (sigue Publicado); cancela (Publicado o Aceptado).
+    //   Otro:     acepta un favor Publicado y queda como ayudante.
+    //   Ayudante: cancela su aceptacion (vuelve a Publicado) o confirma el pago (Entregado).
+    //   Ambos:    con el favor Entregado, cada uno se marca una sola vez en calificadoPor.
+    function antes() { return resource.data; }
+    function despues() { return request.resource.data; }
+    function esAutorFavor() { return antes().idAutor == yo(); }
+    function esAyudanteFavor() { return antes().get('idAyudante', null) == yo(); }
+    function pasa(de, a) { return antes().estado == de && despues().estado == a; }
+    function camposAyudante() {
+      return ['estado', 'idAyudante', 'nombreAyudante', 'fotoAyudante', 'idChat', 'fechaAceptacion'];
     }
     match /favores/{id} {
-      allow read: if autenticado();
-      allow create: if autenticado() && request.resource.data.idAutor == request.auth.uid &&
-        favorValido(request.resource.data) && request.resource.data.estado == 'Publicado' &&
-        request.resource.data.get('idAyudante', null) == null &&
-        request.resource.data.get('nombreAyudante', '') == '' &&
-        request.resource.data.get('fotoAyudante', '') == '' &&
-        !request.resource.data.keys().hasAny(['idChat', 'fechaAceptacion', 'fechaEntrega']) &&
-        request.resource.data.get('calificadoPor', []).size() == 0 &&
-        identidadFavor(request.resource.data.get('nombreAutor', ''), request.resource.data.get('fotoAutor', '')) &&
-        request.resource.data.get('id', id) == id &&
-        request.resource.data.get('calificacionHabilitada', false) == false;
-      allow update: if autenticado() && favorValido(request.resource.data) &&
-        request.resource.data.idAutor == resource.data.idAutor && (
-          (esAutor(resource.data.idAutor) && resource.data.estado == 'Publicado' &&
-            request.resource.data.estado in ['Publicado', 'Cancelado'] &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'titulo', 'descripcion', 'ubicacion', 'pago', 'tipo', 'tipoServicio',
-              'urlFotos', 'fechaCreacion', 'yaAvisado', 'yaAvisado24h', 'estado'])) ||
-          (!esAutor(resource.data.idAutor) && resource.data.estado == 'Publicado' &&
-            resource.data.get('idAyudante', null) == null &&
-            request.resource.data.estado == 'Aceptado' && request.resource.data.idAyudante == request.auth.uid &&
-            (!request.resource.data.keys().hasAny(['idChat']) ||
-              salaNuevaDeFavor(request.resource.data, id)) &&
-            request.resource.data.get('fechaAceptacion', request.time) == request.time &&
-            (!request.resource.data.keys().hasAny(['nombreAyudante', 'fotoAyudante']) ||
-              identidadFavor(request.resource.data.get('nombreAyudante', ''), request.resource.data.get('fotoAyudante', ''))) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estado', 'idAyudante', 'nombreAyudante', 'fotoAyudante', 'idChat', 'fechaAceptacion'])) ||
-          (resource.data.estado == 'Aceptado' && resource.data.idAyudante == request.auth.uid &&
-            request.resource.data.estado == 'Publicado' &&
-            request.resource.data.get('idAyudante', null) == null &&
-            !request.resource.data.keys().hasAny(['nombreAyudante', 'fotoAyudante', 'idChat', 'fechaAceptacion']) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estado', 'idAyudante', 'nombreAyudante', 'fotoAyudante', 'idChat', 'fechaAceptacion']) &&
-            salaAnteriorCerrada(resource.data)) ||
-          (resource.data.estado == 'Aceptado' && resource.data.idAyudante == request.auth.uid &&
-            request.resource.data.estado == 'Entregado' && request.resource.data.calificacionHabilitada == true &&
-            request.resource.data.get('soloLectura', true) == true &&
-            request.resource.data.get('fechaEntrega', request.time) == request.time &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estado', 'soloLectura', 'calificacionHabilitada', 'fechaEntrega']))
-        );
-      allow delete: if esAutor(resource.data.idAutor) && resource.data.estado in ['Publicado', 'Cancelado'];
-    }
-
-    function objetoValido(d) {
-      return d.keys().hasOnly(['idDueno', 'nombreDueno', 'titulo', 'descripcion', 'tipo',
-          'etiquetaColor', 'lugarCampus', 'urlFoto', 'estadoActual', 'idReclamante',
-          'nombreReclamante', 'fotoPruebaUrl', 'dondeQuedo', 'fechaReporte', 'fechaActualizacion', 'soloLectura']) &&
-        (d.idDueno is path || texto(d.idDueno, 1, 128)) &&
-        texto(d.get('nombreDueno', ''), 0, 120) && texto(d.titulo, 1, 200) &&
-        texto(d.descripcion, 1, 5000) && d.tipo in ['perdido', 'encontrado'] &&
-        texto(d.etiquetaColor, 1, 30) && texto(d.lugarCampus, 1, 200) &&
-        texto(d.get('dondeQuedo', ''), 0, 200) && imagen(d.get('urlFoto', '')) &&
-        d.estadoActual in ['Publicado', 'Pendiente', 'Confirmado', 'Entregado'] &&
-        (d.get('idReclamante', null) == null || texto(d.idReclamante, 1, 128)) &&
-        (d.get('nombreReclamante', null) == null || texto(d.nombreReclamante, 0, 120)) &&
-        (d.get('fotoPruebaUrl', null) == null || imagen(d.fotoPruebaUrl)) &&
-        d.fechaReporte is timestamp && d.get('fechaActualizacion', request.time) is timestamp &&
-        d.get('soloLectura', false) is bool;
-    }
-    match /objetos/{id} {
-      allow read: if autenticado();
-      allow create: if autenticado() && request.resource.data.idDueno == request.auth.uid &&
-        objetoValido(request.resource.data) && request.resource.data.estadoActual == 'Publicado' &&
-        request.resource.data.get('idReclamante', null) == null && request.resource.data.soloLectura == false;
-      allow update: if autenticado() && objetoValido(request.resource.data) &&
-        request.resource.data.idDueno == resource.data.idDueno && (
-          (esAutor(resource.data.idDueno) && resource.data.estadoActual == 'Publicado' &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'nombreDueno', 'titulo', 'descripcion', 'tipo', 'etiquetaColor',
-              'lugarCampus', 'urlFoto', 'fechaActualizacion'])) ||
-          (!esAutor(resource.data.idDueno) && resource.data.estadoActual == 'Publicado' &&
-            request.resource.data.estadoActual == 'Pendiente' && request.resource.data.idReclamante == request.auth.uid &&
-            texto(request.resource.data.fotoPruebaUrl, 1, 2048) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estadoActual', 'idReclamante', 'nombreReclamante', 'fotoPruebaUrl', 'fechaActualizacion'])) ||
-          (esAutor(resource.data.idDueno) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estadoActual', 'fechaActualizacion', 'soloLectura', 'idReclamante', 'nombreReclamante', 'fotoPruebaUrl']) && (
-              (resource.data.estadoActual == 'Pendiente' && request.resource.data.estadoActual == 'Confirmado' &&
-                request.resource.data.idReclamante == resource.data.idReclamante &&
-                request.resource.data.nombreReclamante == resource.data.nombreReclamante &&
-                request.resource.data.fotoPruebaUrl == resource.data.fotoPruebaUrl && request.resource.data.soloLectura == false) ||
-              (resource.data.estadoActual == 'Confirmado' && request.resource.data.estadoActual == 'Entregado' &&
-                request.resource.data.idReclamante == resource.data.idReclamante &&
-                request.resource.data.nombreReclamante == resource.data.nombreReclamante &&
-                request.resource.data.fotoPruebaUrl == resource.data.fotoPruebaUrl && request.resource.data.soloLectura == true) ||
-              (resource.data.estadoActual in ['Pendiente', 'Confirmado'] && request.resource.data.estadoActual == 'Publicado' &&
-                request.resource.data.idReclamante == null && request.resource.data.nombreReclamante == null &&
-                request.resource.data.fotoPruebaUrl == null && request.resource.data.soloLectura == false)
-            ))
-        );
-      allow delete: if esAutor(resource.data.idDueno) && resource.data.estadoActual == 'Publicado';
-    }
-
-    function chatValido(d) {
-      return d.keys().hasOnly(['idReferencia', 'tituloReferencia', 'participantes',
-          'nombresParticipantes', 'soloLectura', 'tipoReferencia', 'ultimoMensaje', 'fechaUltimoMensaje']) &&
-        texto(d.idReferencia, 1, 1500) && texto(d.get('tituloReferencia', ''), 0, 200) &&
-        d.participantes is list && d.participantes.size() == 2 &&
-        texto(d.participantes[0], 1, 128) && texto(d.participantes[1], 1, 128) &&
-        d.participantes[0] != d.participantes[1] &&
-        d.nombresParticipantes is map && d.nombresParticipantes.keys().hasOnly(d.participantes) &&
-        texto(d.nombresParticipantes.get(d.participantes[0], ''), 0, 120) &&
-        texto(d.nombresParticipantes.get(d.participantes[1], ''), 0, 120) &&
-        d.soloLectura is bool && d.tipoReferencia in ['favor', 'objeto'] &&
-        texto(d.ultimoMensaje, 0, 5000) && d.fechaUltimoMensaje is timestamp;
-    }
-    function coincideUid(valor, uid) {
-      return valor == uid || valor == /databases/$(database)/documents/usuarios/$(uid);
-    }
-    function participantesFavorCorrectos(f, participantes) {
-      return f.estado in ['Aceptado', 'Entregado'] && (
-        (coincideUid(f.idAutor, participantes[0]) && coincideUid(f.idAyudante, participantes[1])) ||
-        (coincideUid(f.idAutor, participantes[1]) && coincideUid(f.idAyudante, participantes[0]))
+      allow read: if sesion();
+      allow create: if sesion() && despues().idAutor == yo() &&
+        despues().estado == 'Publicado' &&
+        despues().get('idAyudante', null) == null &&
+        despues().pago is int && despues().pago >= 1000 &&
+        texto(despues().titulo, 1, 200) &&
+        texto(despues().tipoServicio, 1, 100) &&
+        texto(despues().ubicacion, 1, 200) &&
+        despues().get('urlFotos', []).size() <= 3 &&
+        despues().get('calificadoPor', []).size() == 0 &&
+        despues().get('calificacionHabilitada', false) == false;
+      allow update: if sesion() && despues().idAutor == antes().idAutor && (
+        // Autor: republicar tras 24 h o marcar el aviso de 24 h (RF16).
+        (esAutorFavor() && pasa('Publicado', 'Publicado') &&
+          soloCambia(['fechaCreacion', 'yaAvisado', 'yaAvisado24h'])) ||
+        // Autor: retirar o cancelar su favor.
+        (esAutorFavor() && antes().estado in ['Publicado', 'Aceptado'] &&
+          despues().estado == 'Cancelado' &&
+          soloCambia(['estado', 'soloLectura', 'fechaCancelacion'])) ||
+        // Otro estudiante: aceptar un favor publicado (RF05).
+        (!esAutorFavor() && pasa('Publicado', 'Aceptado') &&
+          antes().get('idAyudante', null) == null &&
+          despues().idAyudante == yo() &&
+          soloCambia(camposAyudante())) ||
+        // Ayudante: cancelar su aceptacion (el favor vuelve a publicarse).
+        (esAyudanteFavor() && pasa('Aceptado', 'Publicado') &&
+          despues().get('idAyudante', null) == null &&
+          soloCambia(camposAyudante())) ||
+        // Ayudante: confirmar el pago recibido (RF08).
+        (esAyudanteFavor() && pasa('Aceptado', 'Entregado') &&
+          despues().calificacionHabilitada == true &&
+          soloCambia(['estado', 'soloLectura', 'calificacionHabilitada', 'fechaEntrega'])) ||
+        // Participante: registrar que ya califico (RF09), una sola vez.
+        ((esAutorFavor() || esAyudanteFavor()) && pasa('Entregado', 'Entregado') &&
+          soloCambia(['calificadoPor']) &&
+          !(yo() in antes().get('calificadoPor', [])) &&
+          despues().calificadoPor.toSet() ==
+            antes().get('calificadoPor', []).toSet().union([yo()].toSet()))
       );
+      allow delete: if sesion() && resource.data.idAutor == yo() &&
+        resource.data.estado in ['Publicado', 'Cancelado'];
     }
-    function participantesCorrectos(d) {
-      let f = /databases/$(database)/documents/favores/$(d.idReferencia);
-      let o = /databases/$(database)/documents/objetos/$(d.idReferencia);
-      return (d.tipoReferencia == 'favor' &&
-          participantesFavorCorrectos(getAfter(f).data, d.participantes)) ||
-        (d.tipoReferencia == 'objeto' &&
-          get(o).data.idDueno in d.participantes && get(o).data.idReclamante in d.participantes);
+
+    // ---------- Objetos perdidos / encontrados ----------
+    match /objetos/{id} {
+      allow read: if sesion();
+      allow create: if sesion() && request.resource.data.idDueno == yo() &&
+        request.resource.data.estadoActual == 'Publicado' &&
+        request.resource.data.tipo in ['perdido', 'encontrado'] &&
+        (request.resource.data.tipo == 'perdido' || texto(request.resource.data.urlFoto, 1, 2048));
+      // Ciclo: Publicado -> Pendiente -> Confirmado -> Entregado; un rechazo
+      // o una entrega fallida devuelve el reporte a Publicado.
+      allow update: if sesion() && request.resource.data.idDueno == resource.data.idDueno && (
+          // RF12: quien publico confirma/rechaza la coincidencia y registra la entrega.
+          (resource.data.idDueno == yo() && (
+            (resource.data.estadoActual == 'Pendiente' &&
+              request.resource.data.estadoActual in ['Confirmado', 'Publicado']) ||
+            (resource.data.estadoActual == 'Confirmado' &&
+              request.resource.data.estadoActual in ['Entregado', 'Publicado'])
+          )) ||
+          // RF11: otro estudiante reclama (Publicado -> Pendiente) con foto de prueba.
+          (resource.data.idDueno != yo() &&
+            resource.data.estadoActual == 'Publicado' &&
+            request.resource.data.estadoActual == 'Pendiente' &&
+            request.resource.data.idReclamante == yo() &&
+            texto(request.resource.data.fotoPruebaUrl, 1, 2048))
+        );
+      allow delete: if sesion() && resource.data.idDueno == yo() &&
+        resource.data.estadoActual == 'Publicado';
     }
-    function referenciaCerrada(d) {
-      return (d.tipoReferencia == 'favor' &&
-          getAfter(/databases/$(database)/documents/favores/$(d.idReferencia)).data.estado in ['Entregado', 'Cancelado']) ||
-        (d.tipoReferencia == 'objeto' &&
-          get(/databases/$(database)/documents/objetos/$(d.idReferencia)).data.estadoActual == 'Entregado');
-    }
-    function salaCanceladaPorAyudante(d, chatId) {
-      let refFavor = /databases/$(database)/documents/favores/$(d.idReferencia);
-      let anterior = get(refFavor).data;
-      let nuevo = getAfter(refFavor).data;
-      return d.tipoReferencia == 'favor' &&
-        anterior.estado == 'Aceptado' && anterior.idAyudante == request.auth.uid &&
-        anterior.get('idChat', chatId) == chatId &&
-        participantesFavorCorrectos(anterior, d.participantes) &&
-        nuevo.estado == 'Publicado' && nuevo.get('idAyudante', null) == null;
-    }
-    function participanteChat(chatId) {
-      return autenticado() && request.auth.uid in
-        get(/databases/$(database)/documents/chats/$(chatId)).data.participantes;
+
+    // ---------- Chats (RF07) ----------
+    function participante(chatId) {
+      return yo() in get(/databases/$(database)/documents/chats/$(chatId)).data.participantes;
     }
     match /chats/{chatId} {
-      allow read: if autenticado() && request.auth.uid in resource.data.participantes;
-      allow create: if autenticado() && chatValido(request.resource.data) &&
-        request.auth.uid in request.resource.data.participantes &&
-        participantesCorrectos(request.resource.data) &&
-        (request.resource.data.tipoReferencia == 'favor'
-          ? request.resource.data.soloLectura == referenciaCerrada(request.resource.data)
-          : request.resource.data.soloLectura == false);
-      allow update: if autenticado() && request.auth.uid in resource.data.participantes &&
-        chatValido(request.resource.data) && (
-          (resource.data.soloLectura == false && !referenciaCerrada(resource.data) &&
-            participantesCorrectos(resource.data) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ultimoMensaje', 'fechaUltimoMensaje'])) ||
-          (request.resource.data.soloLectura == true &&
-            (referenciaCerrada(resource.data) || salaCanceladaPorAyudante(resource.data, chatId)) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['soloLectura']))
-        );
+      allow read: if sesion() && (resource == null || yo() in resource.data.participantes);
+      allow create: if sesion() && request.resource.data.participantes is list &&
+        request.resource.data.participantes.size() == 2 &&
+        request.resource.data.participantes[0] != request.resource.data.participantes[1] &&
+        yo() in request.resource.data.participantes;
+      // Un chat cerrado (solo lectura) no se puede reabrir.
+      allow update: if sesion() && yo() in resource.data.participantes &&
+        request.resource.data.participantes == resource.data.participantes &&
+        !(resource.data.get('soloLectura', false) == true &&
+          request.resource.data.get('soloLectura', false) != true);
       allow delete: if false;
+
       match /mensajes/{mensajeId} {
-        allow read: if participanteChat(chatId);
-        allow create: if participanteChat(chatId) &&
+        allow read: if sesion() && participante(chatId);
+        allow create: if sesion() && participante(chatId) &&
+          request.resource.data.idEmisor == yo() &&
           get(/databases/$(database)/documents/chats/$(chatId)).data.soloLectura == false &&
-          !referenciaCerrada(get(/databases/$(database)/documents/chats/$(chatId)).data) &&
-          participantesCorrectos(get(/databases/$(database)/documents/chats/$(chatId)).data) &&
-          request.resource.data.keys().hasOnly(['chatId', 'idEmisor', 'nombreEmisor', 'texto',
-            'urlFoto', 'timestamp', 'esSistema', 'leido']) &&
-          request.resource.data.chatId == chatId && request.resource.data.idEmisor == request.auth.uid &&
-          texto(request.resource.data.nombreEmisor, 0, 120) && texto(request.resource.data.texto, 0, 5000) &&
-          (request.resource.data.urlFoto == null || imagen(request.resource.data.urlFoto)) &&
-          (request.resource.data.texto.size() > 0 || texto(request.resource.data.urlFoto, 1, 2048)) &&
-          request.resource.data.timestamp == request.time && request.resource.data.esSistema == false &&
-          request.resource.data.leido == false;
+          texto(request.resource.data.texto, 0, 5000);
         allow update, delete: if false;
       }
     }
 
-    function evaluacionValida(d, id) {
-      let favor = get(/databases/$(database)/documents/favores/$(d.idFavor)).data;
-      return d.keys().hasOnly(['id', 'idFavor', 'idAutor', 'idDestinatario', 'estrellas', 'comentario', 'fechaCreacion']) &&
-        texto(d.idFavor, 1, 1500) && d.id == id && d.idAutor == request.auth.uid &&
-        texto(d.idDestinatario, 1, 128) && d.estrellas is int && d.estrellas >= 1 && d.estrellas <= 5 &&
-        texto(d.comentario, 0, 2000) && d.fechaCreacion == request.time &&
-        id == d.idFavor + '_' + request.auth.uid && favor.estado == 'Entregado' &&
-        favor.calificacionHabilitada == true && d.idAutor != d.idDestinatario && (
-          (favor.idAutor == request.auth.uid && favor.idAyudante == d.idDestinatario) ||
-          (favor.idAyudante == request.auth.uid && favor.idAutor == d.idDestinatario));
+    // ---------- Solicitudes de chat ----------
+    match /solicitudesChat/{id} {
+      allow read: if sesion() &&
+        (resource.data.idSolicitante == yo() || resource.data.idDestinatario == yo());
+      allow create: if sesion() && request.resource.data.idSolicitante == yo() &&
+        request.resource.data.idDestinatario != yo() &&
+        request.resource.data.estado == 'Pendiente' &&
+        texto(request.resource.data.mensaje, 1, 500);
+      allow update: if sesion() && resource.data.idDestinatario == yo() &&
+        soloCambia(['estado', 'idChat']) &&
+        request.resource.data.estado in ['Aceptada', 'Rechazada'];
+      allow delete: if sesion() && resource.data.idSolicitante == yo();
+    }
+
+    // ---------- Notificaciones dentro de la app (RF06) ----------
+    match /notificaciones/{id} {
+      allow read: if sesion() && resource.data.idDestinatario == yo();
+      allow create: if sesion() && request.resource.data.idEmisor == yo() &&
+        texto(request.resource.data.titulo, 1, 200) &&
+        texto(request.resource.data.mensaje, 0, 1000);
+      allow update: if sesion() && resource.data.idDestinatario == yo() && soloCambia(['leida']);
+      allow delete: if sesion() && resource.data.idDestinatario == yo();
+    }
+
+    // ---------- Calificaciones (RF09) ----------
+    // Solo los dos participantes de un favor Entregado se califican entre si.
+    function favorDe(idFavor) {
+      return get(/databases/$(database)/documents/favores/$(idFavor)).data;
+    }
+    function participantesFavor(idFavor) {
+      return [favorDe(idFavor).idAutor, favorDe(idFavor).get('idAyudante', '')];
     }
     match /calificaciones/{id} {
-      allow read: if autenticado();
-      allow create: if autenticado() && evaluacionValida(request.resource.data, id);
+      allow read: if sesion();
+      allow create: if sesion() && request.resource.data.idAutor == yo() &&
+        id == request.resource.data.idFavor + '_' + yo() &&
+        request.resource.data.idDestinatario != yo() &&
+        favorDe(request.resource.data.idFavor).estado == 'Entregado' &&
+        yo() in participantesFavor(request.resource.data.idFavor) &&
+        request.resource.data.idDestinatario in participantesFavor(request.resource.data.idFavor) &&
+        request.resource.data.estrellas is int &&
+        request.resource.data.estrellas >= 1 && request.resource.data.estrellas <= 5;
       allow update, delete: if false;
     }
+
+    // ---------- Reportes (RF09) ----------
     match /reportes/{id} {
-      allow read: if autenticado() && resource.data.idReportante == request.auth.uid;
-      allow create: if autenticado() &&
-        request.resource.data.keys().hasOnly(['id', 'idFavor', 'idReportante', 'idReportado', 'motivo', 'descripcion', 'estado', 'fechaCreacion']) &&
-        request.resource.data.id == id && request.resource.data.idReportante == request.auth.uid &&
-        texto(request.resource.data.idReportado, 1, 128) && request.resource.data.idReportado != request.auth.uid &&
-        texto(request.resource.data.idFavor, 1, 1500) &&
-        exists(/databases/$(database)/documents/favores/$(request.resource.data.idFavor)) &&
-        texto(request.resource.data.motivo, 1, 120) && texto(request.resource.data.descripcion, 0, 5000) &&
-        request.resource.data.estado == 'Pendiente' && request.resource.data.fechaCreacion is timestamp;
+      allow read: if sesion() && resource.data.idReportante == yo();
+      allow create: if sesion() && request.resource.data.idReportante == yo() &&
+        request.resource.data.idReportado != yo() &&
+        texto(request.resource.data.motivo, 1, 120);
       allow update, delete: if false;
     }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

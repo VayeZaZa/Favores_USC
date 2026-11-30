@@ -3,11 +3,15 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../config/app_constants.dart';
 import '../models/objeto_model.dart';
+import '../widgets/selector_imagen.dart';
 import 'chat_service.dart';
 import 'cloudinary_service.dart';
+import 'estadisticas.dart';
+import 'notificacion_service.dart';
 
-/// Servicio de Firestore para la gestión del ciclo de vida de Objetos (RF07, RF10, RF11, RF12, RF13)
+/// Ciclo de vida de objetos perdidos/encontrados (RF07, RF10–RF13).
 class ObjetoService {
   ObjetoService({
     FirebaseFirestore? firestore,
@@ -21,60 +25,60 @@ class ObjetoService {
   final FirebaseFirestore _firestore;
   final CloudinaryService _cloudinaryService;
   final String? Function() _usuarioActualId;
-  late final ChatService _chatService = ChatService();
+  late final ChatService _chatService = ChatService(firestore: _firestore);
+  final _notif = NotificacionService.instancia;
 
   CollectionReference<Map<String, dynamic>> get _objetosCol =>
       _firestore.collection('objetos');
+  CollectionReference<Map<String, dynamic>> get _usuariosCol =>
+      _firestore.collection('usuarios');
 
-  /// 1. Publicar un nuevo objeto perdido o encontrado (RF10)
-  /// - Valida obligatoriedad de foto para objetos 'encontrados'
-  /// - Foto opcional para objetos 'perdidos'
-  /// - Compresión y subida a Cloudinary
-  /// - Etiquetado por colores
+  String _uidActual() {
+    final uid = _usuarioActualId();
+    if (uid == null || uid.isEmpty) throw Exception('Debes iniciar sesión.');
+    return uid;
+  }
+
+  /// RF10: publicar objeto. "Encontrado" exige imagen; "perdido" la tiene opcional.
   Future<ObjetoModel> publicarObjeto({
     required String idDueno,
     required String nombreDueno,
     required String titulo,
     required String descripcion,
-    required String tipo, // 'perdido' o 'encontrado'
-    required String etiquetaColor,
+    required String tipo,
+    String etiquetaColor = '',
     required String lugarCampus,
     String dondeQuedo = '',
     File? imagenArchivo,
+    ImagenSeleccionada? imagen,
   }) async {
     if (idDueno.isEmpty || _usuarioActualId() != idDueno) {
       throw Exception('Debes iniciar sesión para publicar un reporte.');
     }
-    final tipoNormalizado = tipo.toLowerCase().trim();
-
-    // Validación RF10: Obligatoriedad de foto para objetos "encontrados"
-    if (tipoNormalizado == 'encontrado' && imagenArchivo == null) {
+    final tipoN = tipo.toLowerCase().trim();
+    final seleccion =
+        imagen ?? (imagenArchivo != null ? ImagenSeleccionada.archivo(imagenArchivo) : null);
+    if (tipoN == 'encontrado' && seleccion == null) {
       throw ArgumentError('Agrega una foto del objeto que encontraste.');
     }
-
-    String urlFoto = '';
-    if (imagenArchivo != null) {
-      final subida = await _cloudinaryService.subirImagenObjeto(
-        imagenArchivo,
+    var urlFoto = '';
+    if (seleccion != null) {
+      urlFoto = await _cloudinaryService.subirSeleccion(
+        seleccion,
         folder: 'objetos_fotos',
       );
-      if (subida == null || subida.isEmpty) {
-        throw Exception(
-          'No se pudo subir la foto. Intenta de nuevo o elige otra imagen.',
-        );
-      }
-      urlFoto = subida;
     }
 
     final docRef = _objetosCol.doc();
-    final nuevoObjeto = ObjetoModel(
+    final objeto = ObjetoModel(
       id: docRef.id,
       idDueno: idDueno,
       nombreDueno: nombreDueno,
       titulo: titulo.trim(),
       descripcion: descripcion.trim(),
-      tipo: tipoNormalizado,
-      etiquetaColor: etiquetaColor,
+      tipo: tipoN,
+      // RF10: etiqueta roja si es perdido, verde si es encontrado.
+      etiquetaColor: tipoN == 'perdido' ? 'rojo' : 'verde',
       lugarCampus: lugarCampus,
       dondeQuedo: dondeQuedo,
       urlFoto: urlFoto,
@@ -82,28 +86,39 @@ class ObjetoService {
       fechaReporte: DateTime.now(),
       soloLectura: false,
     );
-
-    await docRef.set(nuevoObjeto.toMap());
-    return nuevoObjeto;
+    await docRef.set({
+      ...objeto.toMap(),
+      'fechaReporte': FieldValue.serverTimestamp(),
+    });
+    try {
+      await _usuariosCol.doc(idDueno).update({
+        'puntos': FieldValue.increment(AppConstants.puntosPublicar),
+      });
+    } catch (_) {}
+    return objeto;
   }
 
-  /// 2. Stream en tiempo real de objetos filtrados por tipo (RF10)
   Stream<List<ObjetoModel>> obtenerObjetosStream() {
     return _objetosCol
         .orderBy('fechaReporte', descending: true)
         .snapshots()
-        .map((snapshot) {
-          return snapshot.docs
-              .map((doc) => ObjetoModel.fromMap(doc.data(), doc.id))
-              .toList();
-        });
+        .map(
+          (s) => s.docs
+              .map((d) => ObjetoModel.fromMap(d.data(), d.id))
+              // Registros incompletos (sin título) no se muestran.
+              .where((o) => o.titulo.trim().isNotEmpty)
+              .toList(),
+        );
+  }
+
+  Stream<ObjetoModel?> observarObjeto(String id) {
+    return _objetosCol.doc(id).snapshots().map(
+      (d) => d.data() == null ? null : ObjetoModel.fromMap(d.data()!, d.id),
+    );
   }
 
   Future<void> eliminarObjeto(String idObjeto) async {
-    final uid = _usuarioActualId();
-    if (uid == null || uid.isEmpty) {
-      throw Exception('Debes iniciar sesión para borrar un reporte.');
-    }
+    final uid = _uidActual();
     final documento = _objetosCol.doc(idObjeto);
     await _firestore.runTransaction((tx) async {
       final snapshot = await tx.get(documento);
@@ -113,65 +128,63 @@ class ObjetoService {
       if (!objeto.puedeEliminar(uid)) {
         throw Exception('Solo puedes borrar tus reportes publicados.');
       }
+      // Borrar el reporte descuenta los puntos que dio publicarlo.
+      final perfilRef = _usuariosCol.doc(uid);
+      final perfil = await tx.get(perfilRef);
+      if (perfil.data() != null) {
+        tx.update(perfilRef, revertirPublicacion(perfil.data()!, esFavor: false));
+      }
       tx.delete(documento);
     });
   }
 
-  /// 3. Obtener un objeto específico por ID
   Future<ObjetoModel?> obtenerObjetoPorId(String id) async {
     final doc = await _objetosCol.doc(id).get();
     if (!doc.exists || doc.data() == null) return null;
     return ObjetoModel.fromMap(doc.data()!, doc.id);
   }
 
-  /// 4. Reclamación de objeto: "Yo tengo el objeto" / "Es mío" (RF11, RF12)
-  /// - Exige obligatoriamente foto de prueba para continuar.
-  /// - Cambia de estado a "Pendiente" para bloquear las solicitudes de otros usuarios.
-  /// - Sube la foto de prueba a Cloudinary.
-  /// - Crea sala de chat 1-a-1 e inserta mensaje inicial con la foto.
-  Future<void> reclamarObjeto({
+  /// RF11: "Yo tengo el objeto" / "Es mío" con foto de prueba obligatoria.
+  /// Pasa a Pendiente (bloquea a otros) y envía mensaje automático con la foto.
+  /// Devuelve el id de la sala de chat creada.
+  Future<String> reclamarObjeto({
     required String idObjeto,
     required String idReclamante,
     required String nombreReclamante,
-    required File fotoPrueba,
+    File? fotoPrueba,
+    ImagenSeleccionada? prueba,
     String? mensajeAdicional,
   }) async {
-    // Validación de foto de prueba obligatoria
-    final urlPrueba = await _cloudinaryService.subirImagenObjeto(
-      fotoPrueba,
+    if (_uidActual() != idReclamante) {
+      throw Exception('Debes iniciar sesión con tu cuenta.');
+    }
+    final seleccion =
+        prueba ?? (fotoPrueba != null ? ImagenSeleccionada.archivo(fotoPrueba) : null);
+    if (seleccion == null) {
+      throw Exception('Adjunta una foto como prueba para continuar.');
+    }
+    final urlPrueba = await _cloudinaryService.subirSeleccion(
+      seleccion,
       folder: 'objetos_pruebas',
     );
 
-    if (urlPrueba == null || urlPrueba.isEmpty) {
-      throw Exception(
-        'No se pudo adjuntar la foto de prueba. Intenta de nuevo.',
-      );
-    }
-
-    // Transacción atómica en Firestore para garantizar bloqueo y evitar condiciones de carrera
-    await _firestore.runTransaction((transaction) async {
+    late ObjetoModel objeto;
+    await _firestore.runTransaction((tx) async {
       final docRef = _objetosCol.doc(idObjeto);
-      final snapshot = await transaction.get(docRef);
-
+      final snapshot = await tx.get(docRef);
       if (!snapshot.exists || snapshot.data() == null) {
-        throw Exception('El objeto reportado ya no existe.');
+        throw Exception('El reporte ya no existe.');
       }
-
-      final objeto = ObjetoModel.fromMap(snapshot.data()!, snapshot.id);
-
+      objeto = ObjetoModel.fromMap(snapshot.data()!, snapshot.id);
       if (objeto.idDueno == idReclamante) {
         throw Exception('No puedes reclamar tu propia publicación.');
       }
-
-      // Validar que esté en 'Publicado' para poder bloquear a los demás
-      if (objeto.estadoActual != EstadoObjeto.publicado.valor) {
+      if (!objeto.esPublicado) {
         throw Exception(
-          'Este objeto ya no está disponible para reclamar (Estado: ${objeto.estadoActual}).',
+          'Alguien más ya está en proceso con este objeto (${objeto.estadoActual}).',
         );
       }
-
-      // Máquina de estados: Publicado -> Pendiente
-      transaction.update(docRef, {
+      tx.update(docRef, {
         'estadoActual': EstadoObjeto.pendiente.valor,
         'idReclamante': idReclamante,
         'nombreReclamante': nombreReclamante,
@@ -180,87 +193,180 @@ class ObjetoService {
       });
     });
 
-    // Leer el objeto actualizado para obtener el dueño
-    final objetoActualizado = await obtenerObjetoPorId(idObjeto);
-    if (objetoActualizado != null) {
-      // 5. Crear sala de chat exclusiva 1-a-1 (RF07)
-      final chat = await _chatService.obtenerOCrearChat1a1(
+    final chat = await _chatService.obtenerOCrearChat1a1(
+      idReferencia: idObjeto,
+      tipoReferencia: 'objeto',
+      tituloReferencia: objeto.titulo,
+      usuarioAId: objeto.idDueno,
+      usuarioANombre: objeto.nombreDueno,
+      usuarioBId: idReclamante,
+      usuarioBNombre: nombreReclamante,
+      origen: 'reclamo',
+    );
+    final accion = objeto.esPerdido ? 'dice que encontró' : 'dice que es dueño de';
+    final extra = (mensajeAdicional ?? '').trim();
+    await _chatService.enviarMensaje(
+      chatId: chat.id,
+      idEmisor: idReclamante,
+      nombreEmisor: nombreReclamante,
+      texto: '📸 $nombreReclamante $accion «${objeto.titulo}».'
+          '${extra.isEmpty ? '' : '\n«$extra»'}\nRevisa la foto de prueba y confirma si coincide.',
+      urlFoto: urlPrueba,
+      esSistema: true,
+      notificar: false,
+    );
+    await _notif.enviar(
+      idDestinatario: objeto.idDueno,
+      titulo: objeto.esPerdido
+          ? '🔎 ¡Alguien encontró tu objeto!'
+          : '🙋 Alguien dice que es dueño del objeto',
+      mensaje: '$nombreReclamante envió una foto de prueba de «${objeto.titulo}». Confírmala.',
+      tipo: 'objeto',
+      idReferencia: idObjeto,
+    );
+    return chat.id;
+  }
+
+  /// RF12: el autor del reporte confirma (esMio) o rechaza la coincidencia.
+  Future<void> confirmarCoincidencia(String idObjeto, {required bool coincide}) async {
+    final uid = _uidActual();
+    late ObjetoModel objeto;
+    await _firestore.runTransaction((tx) async {
+      final ref = _objetosCol.doc(idObjeto);
+      final snap = await tx.get(ref);
+      if (snap.data() == null) throw Exception('El reporte ya no existe.');
+      objeto = ObjetoModel.fromMap(snap.data()!, snap.id);
+      if (objeto.idDueno != uid) {
+        throw Exception('Solo quien publicó el reporte puede confirmar.');
+      }
+      final nuevo = coincide ? EstadoObjeto.confirmado : EstadoObjeto.publicado;
+      if (!objeto.validarCambioEstado(nuevo.valor, esRechazo: !coincide)) {
+        throw Exception('No se puede pasar de ${objeto.estadoActual} a ${nuevo.valor}.');
+      }
+      tx.update(ref, {
+        'estadoActual': nuevo.valor,
+        'fechaActualizacion': FieldValue.serverTimestamp(),
+        if (!coincide) ...{
+          'idReclamante': null,
+          'nombreReclamante': null,
+          'fotoPruebaUrl': null,
+        },
+      });
+    });
+    final reclamante = objeto.idReclamante ?? '';
+    if (!coincide) {
+      // Solo se cierra la conversación con quien reclamó, no las demás.
+      await _chatService.cerrarChatDeReferencia(
         idReferencia: idObjeto,
         tipoReferencia: 'objeto',
-        tituloReferencia: objetoActualizado.titulo,
-        usuarioAId: objetoActualizado.idDueno,
-        usuarioANombre: objetoActualizado.nombreDueno,
-        usuarioBId: idReclamante,
-        usuarioBNombre: nombreReclamante,
+        conUsuario: reclamante,
       );
+    }
+    await _notif.enviar(
+      idDestinatario: reclamante,
+      titulo: coincide ? '✅ ¡Coincidencia confirmada!' : '❌ La foto no coincidió',
+      mensaje: coincide
+          ? 'Coordinen la entrega de «${objeto.titulo}» por el chat.'
+          : 'El reporte «${objeto.titulo}» volvió a estar publicado.',
+      tipo: 'objeto',
+      idReferencia: idObjeto,
+    );
+  }
 
-      // 6. Mensaje automático con la foto de prueba al dueño (RF12)
-      final textoNotif = mensajeAdicional != null && mensajeAdicional.isNotEmpty
-          ? '📸 [Reclamación de Objeto]: "$mensajeAdicional"'
-          : '📸 [Reclamación de Objeto]: He adjuntado una fotografía como prueba para verificar la entrega.';
-
-      await _chatService.enviarMensaje(
-        chatId: chat.id,
-        idEmisor: idReclamante,
-        nombreEmisor: nombreReclamante,
-        texto: textoNotif,
-        urlFoto: urlPrueba,
-        esSistema: true,
+  /// RF12: "Me entregaron el objeto" (Entregado) o "No entregado" (Publicado).
+  Future<void> registrarEntrega(String idObjeto, {required bool entregado}) async {
+    final uid = _uidActual();
+    late ObjetoModel objeto;
+    final cambios = <String, CambioEstadisticas>{};
+    await _firestore.runTransaction((tx) async {
+      final ref = _objetosCol.doc(idObjeto);
+      final snap = await tx.get(ref);
+      if (snap.data() == null) throw Exception('El reporte ya no existe.');
+      objeto = ObjetoModel.fromMap(snap.data()!, snap.id);
+      if (objeto.idDueno != uid) {
+        throw Exception('Solo quien publicó el reporte puede registrar la entrega.');
+      }
+      final nuevo = entregado ? EstadoObjeto.entregado : EstadoObjeto.publicado;
+      if (!objeto.validarCambioEstado(nuevo.valor, esRechazo: !entregado)) {
+        throw Exception('Primero confirma la coincidencia del objeto.');
+      }
+      // RF14: quien devolvió el objeto suma objetosDevueltos.
+      final devolvio = objeto.esPerdido ? (objeto.idReclamante ?? '') : objeto.idDueno;
+      DocumentSnapshot<Map<String, dynamic>>? perfil;
+      if (entregado && devolvio.isNotEmpty) {
+        perfil = await tx.get(_usuariosCol.doc(devolvio));
+      }
+      tx.update(ref, {
+        'estadoActual': nuevo.valor,
+        'fechaActualizacion': FieldValue.serverTimestamp(),
+        'soloLectura': entregado,
+        if (!entregado) ...{
+          'idReclamante': null,
+          'nombreReclamante': null,
+          'fotoPruebaUrl': null,
+        },
+      });
+      if (perfil != null && perfil.data() != null) {
+        final c = calcularEstadisticas(
+          perfil.data()!,
+          objetosDevueltos: 1,
+          puntos: AppConstants.puntosObjetoDevuelto,
+        );
+        cambios[devolvio] = c;
+        tx.update(perfil.reference, c.actualizacion);
+      }
+    });
+    final reclamante = objeto.idReclamante ?? '';
+    // Entregado: el caso termina y se cierran todas sus salas.
+    // No entregado: solo se cierra la sala con quien reclamó.
+    await _chatService.cerrarChatDeReferencia(
+      idReferencia: idObjeto,
+      tipoReferencia: 'objeto',
+      conUsuario: entregado ? null : reclamante,
+    );
+    await _notif.enviar(
+      idDestinatario: reclamante,
+      titulo: entregado ? '🎉 Entrega completada' : 'Entrega cancelada',
+      mensaje: entregado
+          ? '«${objeto.titulo}» quedó entregado. ¡Gracias por ayudar a la comunidad!'
+          : 'La entrega de «${objeto.titulo}» no se realizó y el reporte se reabrió.',
+      tipo: 'objeto',
+      idReferencia: idObjeto,
+    );
+    for (final e in cambios.entries) {
+      await _notif.enviar(
+        idDestinatario: e.key,
+        titulo: '⭐ +${AppConstants.puntosObjetoDevuelto} puntos',
+        mensaje: 'Sumaste un objeto devuelto.',
+        tipo: 'insignia',
+        idReferencia: e.key,
       );
+      await _notif.enviarInsignias(e.key, e.value.insigniasNuevas);
     }
   }
 
-  /// 7. Control estricto de la máquina de estados del objeto (RF13)
-  /// Secuencia: Publicado -> Pendiente -> Confirmado -> Entregado
-  /// Retrocesos permitidos: únicamente a 'Publicado' por rechazo o no entrega
+  /// Compatibilidad con la pantalla de chat anterior.
   Future<void> cambiarEstadoObjeto({
     required String idObjeto,
     required String nuevoEstadoStr,
     required String idUsuarioAccion,
     bool esRechazo = false,
   }) async {
-    final docRef = _objetosCol.doc(idObjeto);
-    final snapshot = await docRef.get();
-
-    if (!snapshot.exists || snapshot.data() == null) {
-      throw Exception('El objeto especificado no existe.');
+    final actual = await obtenerObjetoPorId(idObjeto);
+    if (actual == null) throw Exception('El objeto especificado no existe.');
+    if (nuevoEstadoStr == 'Confirmado') {
+      return confirmarCoincidencia(idObjeto, coincide: true);
     }
-
-    final objeto = ObjetoModel.fromMap(snapshot.data()!, snapshot.id);
-    final nuevoEstado = EstadoObjeto.fromString(nuevoEstadoStr);
-
-    // Validación estricta de la máquina de estados
-    if (!objeto.validarCambioEstado(nuevoEstadoStr, esRechazo: esRechazo)) {
-      throw StateError(
-        'No se puede cambiar el reporte de "${objeto.estadoActual}" a "$nuevoEstadoStr".',
-      );
+    if (nuevoEstadoStr == 'Entregado') {
+      return registrarEntrega(idObjeto, entregado: true);
     }
-
-    Map<String, dynamic> actualizacion = {
-      'estadoActual': nuevoEstado.valor,
-      'fechaActualizacion': FieldValue.serverTimestamp(),
-    };
-
-    // Si es un retroceso a Publicado (por rechazo o no entrega), se libera el reclamante
-    if (nuevoEstado == EstadoObjeto.publicado && esRechazo) {
-      actualizacion['idReclamante'] = null;
-      actualizacion['nombreReclamante'] = null;
-      actualizacion['fotoPruebaUrl'] = null;
+    if (nuevoEstadoStr == 'Publicado' && esRechazo) {
+      return actual.esPendiente
+          ? confirmarCoincidencia(idObjeto, coincide: false)
+          : registrarEntrega(idObjeto, entregado: false);
     }
-
-    // Si pasa a Entregado, el caso se cierra terminalmente (RF13, RF07)
-    if (nuevoEstado == EstadoObjeto.entregado) {
-      actualizacion['soloLectura'] = true;
-    }
-
-    await docRef.update(actualizacion);
-
-    // Actualizar chat asociado a solo lectura si se entrega (RF07)
-    if (nuevoEstado == EstadoObjeto.entregado) {
-      await _chatService.cerrarChatDeReferencia(
-        idReferencia: idObjeto,
-        tipoReferencia: 'objeto',
-      );
-    }
+    throw StateError(
+      'No se puede cambiar el reporte de "${actual.estadoActual}" a "$nuevoEstadoStr".',
+    );
   }
 }

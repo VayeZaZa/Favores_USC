@@ -1,11 +1,10 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../config/app_theme.dart';
+import '../../providers/chat_provider.dart';
 import '../../providers/objeto_provider.dart';
+import '../../widgets/selector_imagen.dart';
 import '../../services/auth_service.dart';
 import '../widgets/campus_picker.dart';
 
@@ -30,17 +29,10 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
   String _tipoSeleccionado = 'perdido'; // 'perdido' | 'encontrado'
   String _dondeQuedo = 'Lo tengo conmigo';
   String? _lugarSeleccionado;
-  File? _imagenArchivo;
+  ImagenSeleccionada? _imagenArchivo;
   bool _isLoading = false;
   bool _eligiendoFoto = false;
 
-  final ImagePicker _picker = ImagePicker();
-
-  @override
-  void initState() {
-    super.initState();
-    if (Platform.isAndroid) _recuperarFoto();
-  }
 
   @override
   void dispose() {
@@ -50,50 +42,19 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
     super.dispose();
   }
 
-  Future<void> _seleccionarFoto(ImageSource source) async {
+  Future<void> _seleccionarFoto() async {
     if (_isLoading || _eligiendoFoto) return;
     setState(() => _eligiendoFoto = true);
-    try {
-      final picked = await _picker.pickImage(
-        source: source,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 85,
-      );
-      if (mounted && picked != null) {
-        setState(() {
-          _imagenArchivo = File(picked.path);
-        });
-      }
-    } catch (error) {
-      if (!mounted) return;
-      debugPrint('No se pudo seleccionar una foto: $error');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-            'No pude abrir la foto. Intenta desde la galería.',
-          ),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _eligiendoFoto = false);
-    }
-  }
-
-  Future<void> _recuperarFoto() async {
-    try {
-      final respuesta = await _picker.retrieveLostData();
-      final archivos = respuesta.files;
-      if (mounted &&
-          _imagenArchivo == null &&
-          archivos != null &&
-          archivos.isNotEmpty) {
-        setState(() => _imagenArchivo = File(archivos.first.path));
-      }
-    } catch (error) {
-      debugPrint('No se pudo recuperar la foto del reporte: $error');
-    }
+    final imagen = await elegirImagen(
+      context,
+      titulo: 'Foto del objeto',
+      categoriaInicial: 'Objetos',
+    );
+    if (!mounted) return;
+    setState(() {
+      if (imagen != null) _imagenArchivo = imagen;
+      _eligiendoFoto = false;
+    });
   }
 
   Future<void> _publicarObjeto() async {
@@ -137,8 +98,7 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
 
     try {
       final objetoService = ref.read(objetoServiceProvider);
-      final nombreDueno =
-          user.displayName ?? user.email?.split('@').first ?? 'Estudiante USC';
+      final nombreDueno = await ref.read(chatServiceProvider).miNombre();
       final detalleUbicacion = _ubicacionActualController.text.trim();
 
       await objetoService.publicarObjeto(
@@ -155,7 +115,7 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                 if (detalleUbicacion.isNotEmpty) detalleUbicacion,
               ].join(': ')
             : '',
-        imagenArchivo: _imagenArchivo,
+        imagen: _imagenArchivo,
       );
 
       if (!mounted) return;
@@ -171,7 +131,10 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error publicando objeto: $e'),
+          content: Text(
+            'No se pudo publicar: '
+            '${e.toString().replaceFirst('Exception: ', '').replaceFirst('Invalid argument(s): ', '')}',
+          ),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -258,9 +221,9 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                       : 'Ej: Llaves con llavero rojo',
                   filled: true,
                   fillColor: Colors.white,
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: (val) {
@@ -344,11 +307,10 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(16),
-                      child: Image.file(
-                        _imagenArchivo!,
+                      child: VistaImagenSeleccionada(
+                        imagen: _imagenArchivo!,
                         height: 180,
                         width: double.infinity,
-                        fit: BoxFit.cover,
                       ),
                     ),
                     Positioned(
@@ -371,46 +333,19 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   ],
                 )
               else
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _eligiendoFoto
-                            ? null
-                            : () => _seleccionarFoto(ImageSource.camera),
-                        icon: const Icon(
-                          Icons.camera_alt,
-                          color: AppTheme.primaryColor,
-                        ),
-                        label: const Text('Cámara'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _eligiendoFoto ? null : _seleccionarFoto,
+                    icon: const Icon(Icons.add_a_photo_outlined, color: AppTheme.primaryColor),
+                    label: const Text('Cámara · Galería · Biblioteca de la app'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _eligiendoFoto
-                            ? null
-                            : () => _seleccionarFoto(ImageSource.gallery),
-                        icon: const Icon(
-                          Icons.photo_library,
-                          color: AppTheme.primaryColor,
-                        ),
-                        label: const Text('Galería'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               const SizedBox(height: 20),
 
@@ -431,9 +366,9 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   hintText: 'Describe características, marcas particulares, horario aproximado...',
                   filled: true,
                   fillColor: Colors.white,
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: (val) {
@@ -507,12 +442,9 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
         decoration: BoxDecoration(
-          color: seleccionado ? colorActivo.withOpacity(0.08) : Colors.white,
+          color: seleccionado ? colorActivo.withValues(alpha: 0.16) : Colors.white,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: seleccionado ? colorActivo : Colors.grey.shade200,
-            width: seleccionado ? 2 : 1,
-          ),
+          boxShadow: seleccionado ? null : AppTheme.sombraSuave,
         ),
         child: Column(
           children: [

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -77,48 +79,93 @@ class FavoresFeedState {
 class FavoresFeedNotifier extends StateNotifier<FavoresFeedState> {
   final FavorService _favorService;
   int _generacion = 0;
+  StreamSubscription<QuerySnapshot>? _sub;
+  List<FavorModel> _extras = const [];
+  Completer<void>? _pendiente;
+
+  void _liberarPendiente() {
+    final pendiente = _pendiente;
+    if (pendiente != null && !pendiente.isCompleted) pendiente.complete();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _liberarPendiente();
+    super.dispose();
+  }
 
   FavoresFeedNotifier(this._favorService) : super(FavoresFeedState()) {
     cargarInicial();
   }
 
-  /// Carga inicial o recarga por pull-to-refresh
+  /// Carga inicial: escucha en tiempo real la primera página del feed.
   Future<void> cargarInicial() async {
     final generacion = ++_generacion;
-    // Una recarga descarta el cursor anterior, incluso si llega una página vacía.
+    _extras = const [];
+    var anterior = <FavorModel>[];
+    _sub?.cancel();
+    _liberarPendiente();
     state = FavoresFeedState(filtroTipo: state.filtroTipo, isLoading: true);
-    try {
-      final snapshot = await _favorService.obtenerFavoresPaginados(
-        limit: 10,
-        filtroTipo: state.filtroTipo,
-      );
-      if (!mounted || generacion != _generacion) return;
-
-      final nuevosFavores = snapshot.docs
-          .map(
-            (doc) =>
-                FavorModel.fromMap(doc.data() as Map<String, dynamic>, doc.id),
-          )
-          .toList();
-
-      final lastDoc = snapshot.docs.isNotEmpty ? snapshot.docs.last : null;
-
-      state = state.copyWith(
-        favores: nuevosFavores,
-        lastDocument: lastDoc,
-        isLoading: false,
-        hasMore: snapshot.docs.length >= 10,
-      );
-    } catch (e, stack) {
-      if (!mounted || generacion != _generacion) return;
-      final fallo = FavorLoadFailure.from(e);
-      registrarErrorCargaFavor('feed.inicial', e, stack);
-      state = state.copyWith(
-        isLoading: false,
-        error: fallo.message,
-        fallo: fallo,
-      );
-    }
+    final completado = _pendiente = Completer<void>();
+    _sub = _favorService
+        .escucharFeed(limit: 20, filtroTipo: state.filtroTipo)
+        .listen(
+          (snapshot) {
+            if (!mounted || generacion != _generacion) return;
+            final primera = snapshot.docs
+                .map(
+                  (doc) => FavorModel.fromMap(
+                    doc.data() as Map<String, dynamic>,
+                    doc.id,
+                  ),
+                )
+                .toList();
+            final ids = primera.map((f) => f.id).toSet();
+            // Si entra un favor nuevo, el que sale de la primera página no se
+            // pierde: pasa a las páginas ya cargadas.
+            if (_extras.isNotEmpty && primera.length >= 20) {
+              final limite = primera.last.fechaCreacion;
+              _extras = [
+                ...anterior.where(
+                  (f) =>
+                      !ids.contains(f.id) && f.fechaCreacion.isBefore(limite),
+                ),
+                ..._extras,
+              ];
+            }
+            anterior = primera;
+            state = state.copyWith(
+              favores: [
+                ...primera,
+                ..._extras.where((f) => !ids.contains(f.id)),
+              ],
+              lastDocument: _extras.isEmpty
+                  ? (snapshot.docs.isNotEmpty ? snapshot.docs.last : null)
+                  : state.lastDocument,
+              isLoading: false,
+              hasMore: _extras.isEmpty
+                  ? snapshot.docs.length >= 20
+                  : state.hasMore,
+            );
+            if (!completado.isCompleted) completado.complete();
+          },
+          onError: (Object e, StackTrace stack) {
+            if (!mounted || generacion != _generacion) return;
+            final fallo = FavorLoadFailure.from(e);
+            registrarErrorCargaFavor('feed.inicial', e, stack);
+            state = state.copyWith(
+              isLoading: false,
+              error: fallo.message,
+              fallo: fallo,
+            );
+            if (!completado.isCompleted) completado.complete();
+          },
+        );
+    await completado.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {},
+    );
   }
 
   /// Carga la siguiente página de favores (Paginación RNF02)
@@ -146,6 +193,7 @@ class FavoresFeedNotifier extends StateNotifier<FavoresFeedState> {
           ? snapshot.docs.last
           : state.lastDocument;
 
+      _extras = [..._extras, ...masFavores];
       state = state.copyWith(
         favores: [...state.favores, ...masFavores],
         lastDocument: lastDoc,
@@ -172,9 +220,12 @@ class FavoresFeedNotifier extends StateNotifier<FavoresFeedState> {
   }
 }
 
-/// Provider global para acceder al estado del feed de favores paginado
+/// Estado del feed paginado. Se libera al salir de la app principal, así al
+/// cambiar de cuenta no quedan datos ni errores de la sesión anterior.
 final favoresFeedProvider =
-    StateNotifierProvider<FavoresFeedNotifier, FavoresFeedState>((ref) {
+    StateNotifierProvider.autoDispose<FavoresFeedNotifier, FavoresFeedState>((
+      ref,
+    ) {
       final favorService = ref.watch(favorServiceProvider);
       return FavoresFeedNotifier(favorService);
     });
@@ -247,36 +298,70 @@ final seguimientoFavorProvider = Provider.autoDispose
 
 /// StreamProvider para ver los detalles en tiempo real de un favor en particular
 final favorDetailStreamProvider = StreamProvider.autoDispose
-    .family<FavorModel?, String>((ref, favorId) async* {
-      final usuario = await ref.watch(favorSesionUsuarioProvider.future);
-      if (usuario == null) {
-        throw FirebaseException(
-          plugin: 'cloud_firestore',
-          code: 'unauthenticated',
-        );
-      }
-
-      final documento = FirebaseFirestore.instance
-          .collection('favores')
-          .doc(favorId);
-      Stream<FavorModel?> observar() => documento.snapshots().map((snapshot) {
-        final datos = snapshot.data();
-        return datos == null ? null : FavorModel.fromMap(datos, snapshot.id);
-      });
-
-      try {
-        await for (final favor in observar()) {
-          yield favor;
-        }
-      } on FirebaseException catch (error) {
-        if (error.code != 'permission-denied' ||
-            FirebaseAuth.instance.currentUser?.uid != usuario.uid) {
-          rethrow;
-        }
-        await usuario.getIdToken(true);
-        yield* observar();
-      }
+    .family<FavorModel?, String>((ref, favorId) {
+      return ref
+          .watch(favorSesionUsuarioProvider)
+          .when(
+            // Sin eventos el provider se mantiene en estado de carga.
+            loading: () => const Stream<FavorModel?>.empty(),
+            error: (error, stack) => Stream<FavorModel?>.error(error, stack),
+            data: (usuario) => usuario == null
+                ? Stream<FavorModel?>.error(
+                    FirebaseException(
+                      plugin: 'cloud_firestore',
+                      code: 'unauthenticated',
+                    ),
+                  )
+                : _observarFavor(usuario, favorId),
+          );
     });
+
+/// Escucha un favor y la cancela cuando nadie la usa. Si las credenciales aún
+/// no estaban listas, renueva el token y reintenta una sola vez.
+Stream<FavorModel?> _observarFavor(User usuario, String favorId) {
+  final documento = FirebaseFirestore.instance
+      .collection('favores')
+      .doc(favorId);
+  late final StreamController<FavorModel?> control;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? escucha;
+  var reintentado = false;
+
+  void escuchar() {
+    escucha = documento.snapshots().listen(
+      (snapshot) {
+        final datos = snapshot.data();
+        control.add(
+          datos == null ? null : FavorModel.fromMap(datos, snapshot.id),
+        );
+      },
+      onError: (Object error, StackTrace stack) async {
+        final reintentar =
+            !reintentado &&
+            error is FirebaseException &&
+            error.code == 'permission-denied' &&
+            FirebaseAuth.instance.currentUser?.uid == usuario.uid;
+        if (!reintentar) {
+          if (!control.isClosed) control.addError(error, stack);
+          return;
+        }
+        reintentado = true;
+        try {
+          await escucha?.cancel();
+          await usuario.getIdToken(true);
+          if (control.hasListener) escuchar();
+        } catch (fallo, traza) {
+          if (control.hasListener) control.addError(fallo, traza);
+        }
+      },
+    );
+  }
+
+  control = StreamController<FavorModel?>(
+    onListen: escuchar,
+    onCancel: () => escucha?.cancel(),
+  );
+  return control.stream;
+}
 
 /// FutureProvider para revisar favores sin aceptar pasadas 24 horas del usuario (RF16)
 final favoresExpiradosProvider =

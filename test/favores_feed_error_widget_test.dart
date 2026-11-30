@@ -23,6 +23,13 @@ class _ServicioConFallos implements FavorService {
   }
 
   @override
+  Stream<QuerySnapshot> escucharFeed({int limit = 20, String? filtroTipo}) {
+    final solicitud = Completer<QuerySnapshot>();
+    solicitudes.add(solicitud);
+    return Stream.fromFuture(solicitud.future);
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -76,6 +83,8 @@ void main() {
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
       for (var i = 0; i < 4; i++) {
+        await tester.ensureVisible(find.text('Reintentar'));
+        await tester.pumpAndSettle();
         await mouse.moveTo(tester.getCenter(find.text('Reintentar')));
         await tester.pump();
         await tester.tap(find.text('Reintentar'));

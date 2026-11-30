@@ -1,15 +1,22 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:firebase_core/firebase_core.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:timeago/timeago.dart' as timeago;
 
 import 'config/app_theme.dart';
 import 'firebase_options.dart';
 import 'screens/auth/welcome_screen.dart';
+import 'screens/home/home_shell.dart';
+import 'services/notificacion_service.dart';
+
+/// Llave global para navegar desde notificaciones.
+final navigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Inicialización oficial de Firebase para el proyecto Favores USC
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -17,8 +24,13 @@ void main() async {
   } catch (e) {
     debugPrint('Error inicializando Firebase: $e');
   }
-
+  timeago.setLocaleMessages('es', timeago.EsMessages());
+  try {
+    await initializeDateFormatting('es_CO');
+  } catch (_) {}
   runApp(const ProviderScope(child: FavoresUscApp()));
+  // El permiso de notificaciones se pide sin bloquear el arranque.
+  NotificacionService.instancia.inicializarLocal();
 }
 
 class FavoresUscApp extends StatelessWidget {
@@ -27,10 +39,14 @@ class FavoresUscApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'FAVORES USC',
+      title: 'Favores USC',
+      navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      home: const WelcomeScreen(),
+      // Si ya hay sesión iniciada se entra directo a la app.
+      home: FirebaseAuth.instance.currentUser != null
+          ? const HomeShell()
+          : const WelcomeScreen(),
     );
   }
 }

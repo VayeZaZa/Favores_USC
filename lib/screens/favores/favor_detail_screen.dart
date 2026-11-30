@@ -1,5 +1,5 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:timeago/timeago.dart' as timeago;
@@ -9,9 +9,13 @@ import '../../models/favor_model.dart';
 import '../../providers/favor_provider.dart';
 import '../../services/auth_service.dart';
 import '../../utils/favor_load_failure.dart';
+import '../../widgets/app_image.dart';
+import '../../widgets/solicitud_chat_dialog.dart';
 import '../chat/chat_room_screen.dart';
+import '../perfil/perfil_publico_screen.dart';
 import '../widgets/confirmar_borrado.dart';
 import 'widgets/calificar_favor_sheet.dart';
+import '../../widgets/avatar_usuario.dart';
 import 'widgets/favor_presentacion.dart';
 
 /// Pantalla de Consultar / Detalle del Favor ajustada 100% a la maqueta visual (image8.png, image9.png)
@@ -87,6 +91,41 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
     }, 'El favor volvió a estar disponible.');
   }
 
+  Future<void> _cancelarFavor(FavorModel favor, String uid) async {
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('¿Cancelar este favor?'),
+        content: Text(
+          favor.esAceptado
+              ? 'Avisaremos a quien lo aceptó y el chat quedará en solo lectura.'
+              : 'Dejará de aparecer en el inicio.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Volver')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.errorColor),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Cancelar favor'),
+          ),
+        ],
+      ),
+    );
+    if (confirmado != true || !mounted) return;
+    await _realizarAccion(() async {
+      await ref.read(favorServiceProvider).cancelarFavorAutor(favor.id, idAutor: uid);
+      if (mounted) ref.invalidate(favoresFeedProvider);
+    }, 'Favor cancelado.');
+  }
+
+  void _verPerfil(String uid) {
+    if (uid.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => PerfilPublicoScreen(uid: uid)),
+    );
+  }
+
   Future<void> _realizarAccion(
     Future<void> Function() accion,
     String exito,
@@ -153,10 +192,7 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
 
   Future<void> _mostrarDialogoReporte(FavorModel favor) async {
     final uid = AuthService().currentUser?.uid;
-    if (uid == null ||
-        !favor.esEntregado ||
-        !favor.esParticipante(uid) ||
-        _isProcessing) {
+    if (uid == null || !favor.esParticipante(uid) || _isProcessing) {
       return;
     }
     String motivo = 'Incumplimiento';
@@ -235,20 +271,7 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
-          builder: (_) => ChatRoomScreen(
-            salaId: salaId,
-            idReferencia: favor.id,
-            tipoReferencia: 'favor',
-            tituloReferencia: favor.titulo,
-            otroUsuarioId: favor.otroParticipante(uid)!,
-            otroUsuarioNombre: uid == favor.idAutor
-                ? (favor.nombreAyudante.isEmpty
-                      ? 'Ayudante'
-                      : favor.nombreAyudante)
-                : (favor.nombreAutor.isEmpty
-                      ? 'Solicitante'
-                      : favor.nombreAutor),
-          ),
+          builder: (_) => ChatRoomScreen(salaId: salaId),
         ),
       );
     } catch (e) {
@@ -393,6 +416,14 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
       backgroundColor: AppTheme.surfaceColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
+        foregroundColor: const Color(0xFF1E293B),
+        surfaceTintColor: Colors.transparent,
+        titleTextStyle: const TextStyle(
+          color: Color(0xFF1E293B),
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+        ),
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF1E293B)),
@@ -426,10 +457,12 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                       : () => _eliminarFavor(favor, uid),
                 );
               }
-              if (!favor.esEntregado || !favor.esParticipante(uid)) {
+              if (favor.esPublicado || !favor.esParticipante(uid) ||
+                  favor.otroParticipante(uid) == null) {
                 return const SizedBox.shrink();
               }
               return IconButton(
+                tooltip: 'Reportar participante',
                 icon: const Icon(Icons.outlined_flag, color: Color(0xFF64748B)),
                 onPressed: () => _mostrarDialogoReporte(favor),
               );
@@ -491,10 +524,7 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(16),
                                 ),
-                                child: CachedNetworkImage(
-                                  imageUrl: favor.urlFotos[index],
-                                  fit: BoxFit.cover,
-                                ),
+                                child: AppImage(favor.urlFotos[index]),
                               );
                             },
                           ),
@@ -555,23 +585,39 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                       const SizedBox(height: 12),
 
                       // Tarjeta 3: Solicitante (Mockup image8.png)
-                      _buildInfoCard(
-                        icon: Icons.person_outline_rounded,
-                        title: 'Solicitante',
-                        subtitle: favor.nombreAutor.isEmpty
-                            ? (esAutor ? 'Tú' : 'Estudiante USC')
-                            : favor.nombreAutor,
-                        foto: favor.fotoAutor,
+                      InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => _verPerfil(favor.idAutor),
+                        child: _buildInfoCard(
+                          icon: Icons.person_outline_rounded,
+                          title: 'Solicitante · ver perfil',
+                          subtitle: esAutor
+                              ? 'Tú'
+                              : favor.nombreAutor.isEmpty
+                              ? 'Estudiante USC'
+                              : favor.nombreAutor,
+                          foto: favor.fotoAutor,
+                          uidAvatar: favor.idAutor,
+                          nombreAvatar: favor.nombreAutor,
+                        ),
                       ),
                       if (favor.idAyudante?.isNotEmpty == true) ...[
                         const SizedBox(height: 12),
-                        _buildInfoCard(
-                          icon: Icons.person_outline_rounded,
-                          title: 'Ayudante',
-                          subtitle: favor.nombreAyudante.isEmpty
-                              ? (esAyudante ? 'Tú' : 'Estudiante USC')
-                              : favor.nombreAyudante,
-                          foto: favor.fotoAyudante,
+                        InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => _verPerfil(favor.idAyudante ?? ''),
+                          child: _buildInfoCard(
+                            icon: Icons.person_outline_rounded,
+                            title: 'Ayudante · ver perfil',
+                            subtitle: esAyudante
+                                ? 'Tú'
+                                : favor.nombreAyudante.isEmpty
+                                ? 'Estudiante USC'
+                                : favor.nombreAyudante,
+                            foto: favor.fotoAyudante,
+                            uidAvatar: favor.idAyudante ?? '',
+                            nombreAvatar: favor.nombreAyudante,
+                          ),
                         ),
                       ],
                       const SizedBox(height: 24),
@@ -603,7 +649,7 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
               Container(
                 decoration: const BoxDecoration(
                   color: Colors.white,
-                  border: Border(top: BorderSide(color: Color(0xFFE4EBF5))),
+                  boxShadow: AppTheme.sombraSuperior,
                 ),
                 child: SafeArea(
                   top: false,
@@ -611,17 +657,57 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (esAutor && favor.esPublicado)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: AppTheme.doradoClaro,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.hourglass_top_rounded, color: AppTheme.primaryColor, size: 20),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Tu favor está publicado. Te avisaremos cuando alguien lo acepte.',
+                                  style: TextStyle(
+                                    color: AppTheme.primaryColor,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
                       Row(
                         children: [
                           Expanded(
-                            child: _botonAccion(
-                              icono: Icons.chat_bubble_outline_rounded,
-                              texto: 'Chat',
-                              onPressed:
-                                  !_isProcessing && favor.puedeAbrirChat(uid)
-                                  ? () => _abrirChat(favor)
-                                  : null,
-                            ),
+                            child: favor.esPublicado && !esAutor && uid.isNotEmpty
+                                ? _botonAccion(
+                                    icono: Icons.mark_chat_unread_outlined,
+                                    texto: 'Preguntar',
+                                    onPressed: () => mostrarSolicitudChat(
+                                      context,
+                                      ref,
+                                      tipoReferencia: 'favor',
+                                      idReferencia: favor.id,
+                                      tituloReferencia: favor.titulo,
+                                      idDestinatario: favor.idAutor,
+                                      nombreDestinatario: favor.nombreAutor,
+                                    ),
+                                  )
+                                : _botonAccion(
+                                    icono: Icons.chat_bubble_outline_rounded,
+                                    texto: 'Chat',
+                                    onPressed:
+                                        !_isProcessing && favor.puedeAbrirChat(uid)
+                                        ? () => _abrirChat(favor)
+                                        : null,
+                                  ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -655,12 +741,18 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                                   )
                                 : Center(
                                     child: Chip(
+                                      side: BorderSide.none,
+                                      shape: const StadiumBorder(),
                                       backgroundColor: yaCalificado
                                           ? AppTheme.doradoClaro
                                           : AppTheme.surfaceColor,
                                       label: Text(
                                         yaCalificado
-                                            ? 'Calificado'
+                                            ? 'Calificado ✓'
+                                            : esAutor && favor.esAceptado
+                                            ? 'En curso'
+                                            : esAutor && favor.esPublicado
+                                            ? 'Tu favor'
                                             : favor.estado,
                                       ),
                                     ),
@@ -668,6 +760,18 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
                           ),
                         ],
                       ),
+                      if (esAutor && (favor.esPublicado || favor.esAceptado)) ...[
+                        const SizedBox(height: 4),
+                        TextButton.icon(
+                          onPressed: _isProcessing ? null : () => _cancelarFavor(favor, uid),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppTheme.errorColor,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          ),
+                          icon: const Icon(Icons.cancel_outlined, size: 18),
+                          label: const Text('Cancelar favor'),
+                        ),
+                      ],
                       if (favor.puedeCancelarAceptacion(uid)) ...[
                         const SizedBox(height: 4),
                         TextButton.icon(
@@ -742,18 +846,20 @@ class _FavorDetailScreenState extends ConsumerState<FavorDetailScreen> {
     required String title,
     required String subtitle,
     String? foto,
+    String uidAvatar = '',
+    String nombreAvatar = '',
   }) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: AppTheme.sombraSuave,
       ),
       child: Row(
         children: [
           if (foto != null)
-            FavorAvatar(foto: foto, radius: 21)
+            AvatarUsuario(uid: uidAvatar, radius: 21, fotoRespaldo: foto, nombreRespaldo: nombreAvatar)
           else
             Container(
               padding: const EdgeInsets.all(10),

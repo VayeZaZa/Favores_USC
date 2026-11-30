@@ -11,7 +11,7 @@ void main() async {
   );
 
   final db = FirebaseFirestore.instance;
-  print('Inicializando colecciones base en Firestore...');
+  debugPrint('Inicializando colecciones base en Firestore...');
 
   // 1. usuarios
   await db.collection('usuarios').doc('ejemplo_usuario').set({
@@ -29,7 +29,7 @@ void main() async {
     'insignias': ['novato_solidario'],
     'created_time': FieldValue.serverTimestamp(),
   });
-  print('Coleccion usuarios creada.');
+  debugPrint('Coleccion usuarios creada.');
 
   // 2. favores
   await db.collection('favores').doc('ejemplo_favor').set({
@@ -47,7 +47,7 @@ void main() async {
     'yaAvisado24h': false,
     'calificacionHabilitada': false,
   });
-  print('Coleccion favores creada.');
+  debugPrint('Coleccion favores creada.');
 
   // 3. objetos
   await db.collection('objetos').doc('ejemplo_objeto').set({
@@ -62,7 +62,7 @@ void main() async {
     'estadoActual': 'Publicado',
     'fechaReporte': FieldValue.serverTimestamp(),
   });
-  print('Coleccion objetos creada.');
+  debugPrint('Coleccion objetos creada.');
 
   // 4. chats
   final chatRef = db.collection('chats').doc('ejemplo_chat');
@@ -82,7 +82,7 @@ void main() async {
     'fechaHora': FieldValue.serverTimestamp(),
     'idEmisor': db.collection('usuarios').doc('ejemplo_usuario'),
   });
-  print('Coleccion chats y mensajes creada.');
+  debugPrint('Coleccion chats y mensajes creada.');
 
-  print('¡TODAS LAS COLECCIONES RESTAURADAS CON ÉXITO!');
+  debugPrint('¡TODAS LAS COLECCIONES RESTAURADAS CON ÉXITO!');
 }

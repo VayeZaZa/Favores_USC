@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../config/app_constants.dart';
 import '../../config/app_theme.dart';
 import '../../services/auth_service.dart';
 import '../../utils/validators.dart';
 import 'favores_brand.dart';
+import 'login_screen.dart';
 
 /// Pantalla de Registro Institucional (RF01, RN01)
 class RegisterScreen extends StatefulWidget {
@@ -18,7 +20,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   static const _navy = Color(0xFF0D1534);
   static const _blue = Color(0xFF28365F);
   static const _mutedBlue = Color(0xFF7A8BA9);
-  static const _borderBlue = Color(0xFFDEE5F0);
 
   final _formKey = GlobalKey<FormState>();
   final _nombreController = TextEditingController();
@@ -63,7 +64,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     });
 
     try {
-      final correoEnviado = await _authService.registrarUsuario(
+      await _authService.registrarUsuario(
         nombre: _nombreController.text,
         correo: _correoController.text,
         password: _passwordController.text,
@@ -73,42 +74,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
       );
 
       if (!mounted) return;
-      final requiereVerificacion = !AuthService.estaExentoDeVerificacion(
-        _correoController.text,
+      final correo = _correoController.text.trim().toLowerCase();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('¡Cuenta creada! Ahora inicia sesión con tu correo y contraseña.'),
+          backgroundColor: AppTheme.successColor,
+        ),
       );
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(
-            Icons.mark_email_read_rounded,
-            color: AppTheme.successColor,
-            size: 48,
-          ),
-          title: Text(
-            !requiereVerificacion
-                ? 'Cuenta del equipo lista'
-                : correoEnviado
-                ? '¡Revisa tu correo!'
-                : 'Cuenta creada; falta verificar',
-          ),
-          content: Text(
-            !requiereVerificacion
-                ? 'Tu cuenta del equipo está lista. Ya puedes iniciar sesión.'
-                : correoEnviado
-                ? 'Enviamos un enlace a ${_correoController.text.trim()}. Confirma el correo y luego vuelve a la app para iniciar sesión.'
-                : 'La cuenta quedó creada, pero Firebase no confirmó el envío del enlace. Inicia sesión con tu contraseña y pulsa “Reenviar verificación”. Revisa también Spam y Promociones.',
-            style: const TextStyle(fontSize: 14),
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-              child: const Text('Ir al Login'),
-            ),
-          ],
+      // Registro -> Login: se abre el inicio de sesión con el correo listo.
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => LoginScreen(correoInicial: correo),
         ),
       );
     } catch (e) {
@@ -121,7 +97,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.dark,
+        child: _pantalla(context),
+      );
+
+  Widget _pantalla(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.surfaceColor,
       bottomNavigationBar: const _RegisterFooter(),
@@ -209,7 +191,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           data: Theme.of(context).copyWith(
                             inputDecorationTheme: InputDecorationTheme(
                               filled: true,
-                              fillColor: Color(0xFFFDFEFF),
+                              fillColor: Color(0xFFF1F4FA),
                               isDense: true,
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 13,
@@ -225,32 +207,28 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                               prefixIconColor: _blue,
                               suffixIconColor: _blue,
-                              border: OutlineInputBorder(
+                              border: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
-                                borderSide: const BorderSide(
-                                  color: _borderBlue,
-                                ),
+                                borderSide: BorderSide.none,
                               ),
-                              enabledBorder: OutlineInputBorder(
+                              enabledBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
-                                borderSide: const BorderSide(
-                                  color: _borderBlue,
-                                ),
+                                borderSide: BorderSide.none,
                               ),
-                              focusedBorder: OutlineInputBorder(
+                              focusedBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: _blue,
                                   width: 1.4,
                                 ),
                               ),
-                              errorBorder: OutlineInputBorder(
+                              errorBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: AppTheme.errorColor,
                                 ),
                               ),
-                              focusedErrorBorder: OutlineInputBorder(
+                              focusedErrorBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: AppTheme.errorColor,
@@ -272,7 +250,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                               const SizedBox(height: 2),
                               const Text(
-                                'Regístrate con tu correo @usc.edu.co',
+                                'Crea tu cuenta con cualquier correo',
                                 style: TextStyle(
                                   color: _mutedBlue,
                                   fontSize: 11,
@@ -287,11 +265,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       alpha: 0.08,
                                     ),
                                     borderRadius: BorderRadius.circular(13),
-                                    border: Border.all(
-                                      color: AppTheme.errorColor.withValues(
-                                        alpha: 0.3,
-                                      ),
-                                    ),
                                   ),
                                   child: Text(
                                     _errorMessage!,
@@ -309,9 +282,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 autofillHints: const [AutofillHints.email],
                                 validator: Validators.validateEmail,
                                 decoration: const InputDecoration(
-                                  labelText: 'Correo institucional',
-                                  hintText: 'tu.correo@usc.edu.co',
-                                  helperText: 'Usa tu cuenta de la USC',
+                                  labelText: 'Correo electrónico',
+                                  hintText: 'tu.correo@gmail.com',
+                                  helperText: 'Puede ser personal o institucional',
                                   helperMaxLines: 1,
                                   prefixIcon: Icon(
                                     Icons.mail_outline_rounded,
