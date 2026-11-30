@@ -101,17 +101,16 @@ void main() {
     ]);
   });
 
-  test('guarda la calificación sin modificar el perfil ni el favor', () async {
-    final perfil = db.doc('usuarios/ayudante');
-    final favor = db.doc('favores/f1');
-    final perfilAntes = (await perfil.get()).data();
-    final favorAntes = (await favor.get()).data();
+  test('RF09: guarda la calificación y recalcula el perfil del calificado', () async {
     await calificar();
     final nota = (await db.doc('calificaciones/f1_autor').get()).data()!;
     expect(nota['estrellas'], 4);
     expect(nota['idDestinatario'], 'ayudante');
-    expect((await perfil.get()).data(), perfilAntes);
-    expect((await favor.get()).data(), favorAntes);
+    final perfil = (await db.doc('usuarios/ayudante').get()).data()!;
+    expect(perfil['promedio'], 4.0);
+    expect(perfil['totalCalificaciones'], 1);
+    expect(perfil['puntos'], 4 * AppConstants.puntosPorEstrella);
+    expect((await db.doc('favores/f1').get()).get('calificadoPor'), ['autor']);
   });
 
   test('bloquea una segunda calificación sin alterar el promedio', () async {
@@ -131,10 +130,10 @@ void main() {
       await calificar(favor: 'f3', estrellas: 3);
       final perfil = await PerfilService(firestore: db)
           .observarPerfil('ayudante')
-          .firstWhere(
-            (datos) => datos?['promedioCalificacion'] != 0.0 && datos != null,
-          );
-      expect(perfil?['promedioCalificacion'], closeTo(10 / 3, 0.000001));
+          .first;
+      // promedio = suma de estrellas / cantidad (redondeado a 2 decimales)
+      expect(perfil?['promedio'], closeTo(10 / 3, 0.01));
+      expect(perfil?['totalCalificaciones'], 3);
     },
   );
 
@@ -198,7 +197,8 @@ void main() {
       });
       await db.doc('usuarios/ayudante').update({'promedio': 2.0});
       await calificar();
-      expect((await db.doc('usuarios/ayudante').get()).get('promedio'), 2.0);
+      // El promedio anterior (2.0) cuenta como una calificación previa.
+      expect((await db.doc('usuarios/ayudante').get()).get('promedio'), 3.0);
       expect((await db.collection('calificaciones').get()).docs, hasLength(2));
     },
   );
@@ -348,7 +348,7 @@ void main() {
     expect((await db.doc('chats/favor_f1').get()).get('soloLectura'), true);
   });
 
-  test('el reporte requiere entrega y destinatario participante', () async {
+  test('el reporte requiere un favor en curso o entregado y destinatario participante', () async {
     Future<void> reportar(String destino) => servicio.crearReporte(
       favorId: 'f1',
       idReportante: sesion,
@@ -358,11 +358,13 @@ void main() {
     );
     await expectLater(reportar('autor'), throwsException);
     await expectLater(reportar('extraño'), throwsException);
-    await prepararFavor(estado: 'Aceptado');
+    await prepararFavor(estado: 'Publicado');
     await expectLater(reportar('ayudante'), throwsException);
+    await prepararFavor(estado: 'Aceptado');
+    await reportar('ayudante');
     await prepararFavor();
     await reportar('ayudante');
-    expect((await db.collection('reportes').get()).docs, hasLength(1));
+    expect((await db.collection('reportes').get()).docs, hasLength(2));
   });
 
   test('retirar conserva el documento y solo permite al autor', () async {

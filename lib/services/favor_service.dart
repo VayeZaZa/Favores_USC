@@ -1,6 +1,10 @@
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../config/app_constants.dart';
+import '../widgets/selector_imagen.dart';
+import 'estadisticas.dart';
+import 'notificacion_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../utils/favor_validators.dart';
@@ -40,6 +44,8 @@ class FavorService {
        _usuarioActualId =
            usuarioActualId ?? (() => FirebaseAuth.instance.currentUser?.uid);
 
+  NotificacionService get _notif => NotificacionService.instancia;
+
   CollectionReference get _favoresRef => _firestore.collection('favores');
   CollectionReference get _usuariosRef => _firestore.collection('usuarios');
   CollectionReference get _calificacionesRef =>
@@ -58,8 +64,11 @@ class FavorService {
     required String ubicacion,
     required int pago,
     List<File> imagenesLocales = const [],
+    List<ImagenSeleccionada>? imagenes,
   }) async {
     _verificarSesion(idAutor);
+    final seleccion = imagenes ??
+        imagenesLocales.map((f) => ImagenSeleccionada.archivo(f)).toList();
     FavorValidators.validarPublicacion(
       idAutor: idAutor,
       tituloFavor: titulo,
@@ -67,7 +76,7 @@ class FavorService {
       tipoFavor: tipo,
       ubicacionFavor: ubicacion,
       pagoFavor: pago,
-      cantidadFotos: imagenesLocales.length,
+      cantidadFotos: seleccion.length,
     );
     final perfil = await _usuariosRef.doc(idAutor).get();
     if (!perfil.exists) {
@@ -76,8 +85,8 @@ class FavorService {
     final datosAutor = perfil.data() as Map<String, dynamic>;
     // 4. Subida de imágenes a Cloudinary (máximo 3, RF04)
     List<String> urlFotos = [];
-    if (imagenesLocales.isNotEmpty) {
-      urlFotos = await _cloudinaryService.subirImagenesFavores(imagenesLocales);
+    if (seleccion.isNotEmpty) {
+      urlFotos = await _cloudinaryService.subirImagenesFavores(seleccion);
     }
 
     // 5. Creación del documento en Firestore
@@ -100,10 +109,22 @@ class FavorService {
     );
 
     _verificarSesion(idAutor);
-    await newDoc.set({
-      ...favor.toMap(),
-      'fechaCreacion': FieldValue.serverTimestamp(),
+    final autorRef = _usuariosRef.doc(idAutor);
+    final nuevas = await _firestore.runTransaction((tx) async {
+      final autorSnap = await tx.get(autorRef);
+      tx.set(newDoc, {
+        ...favor.toMap(),
+        'fechaCreacion': FieldValue.serverTimestamp(),
+      });
+      final c = calcularEstadisticas(
+        (autorSnap.data() as Map<String, dynamic>?) ?? {},
+        favoresPedidos: 1,
+        puntos: AppConstants.puntosPublicar,
+      );
+      tx.update(autorRef, c.actualizacion);
+      return c.insigniasNuevas;
     });
+    await _notif.enviarInsignias(idAutor, nuevas);
     return newDoc.id;
   }
 
@@ -119,6 +140,7 @@ class FavorService {
     final favorRef = _favoresRef.doc(favorId);
     // Cada aceptación tiene una sala propia, incluso si vuelve el mismo ayudante.
     final salaRef = _firestore.collection('chats').doc();
+    var datosNotif = <String>[];
     await _firestore.runTransaction((tx) async {
       final snapshot = await tx.get(favorRef);
       if (!snapshot.exists) throw Exception('El favor no existe.');
@@ -162,8 +184,20 @@ class FavorService {
         'soloLectura': false,
         'ultimoMensaje': 'Favor aceptado. Coordinen la entrega aquí.',
         'fechaUltimoMensaje': FieldValue.serverTimestamp(),
+        'noLeidos': {favor.idAutor: 1, idAyudante: 0},
+        'origen': 'favor',
       });
+      datosNotif = [favor.idAutor, nombreAyudante, favor.titulo];
     });
+    if (datosNotif.isNotEmpty) {
+      await _notif.enviar(
+        idDestinatario: datosNotif[0],
+        titulo: '🤝 ¡${datosNotif[1]} aceptó tu favor!',
+        mensaje: '«${datosNotif[2]}» está en curso. Coordinen por el chat.',
+        tipo: 'favor',
+        idReferencia: favorId,
+      );
+    }
   }
 
   Future<void> cancelarAceptacion({
@@ -173,6 +207,8 @@ class FavorService {
     _verificarSesion(idAyudante);
     final referencia = _favoresRef.doc(favorId);
     final salas = await _salasFavor(favorId, idAyudante);
+    var autor = '';
+    var titulo = '';
 
     await _firestore.runTransaction((tx) async {
       final snapshot = await tx.get(referencia);
@@ -184,6 +220,8 @@ class FavorService {
           'Solo quien aceptó el favor puede cancelar la aceptación.',
         );
       }
+      autor = favor.idAutor;
+      titulo = favor.titulo;
       final salaActual = datos['idChat'] as String?;
       if (salaActual != null && salaActual.isNotEmpty) {
         final chat = _firestore.collection('chats').doc(salaActual);
@@ -208,6 +246,59 @@ class FavorService {
         'fechaAceptacion': FieldValue.delete(),
       });
     });
+    await _notif.enviar(
+      idDestinatario: autor,
+      titulo: '↩️ Cancelaron la aceptación de tu favor',
+      mensaje: '«$titulo» volvió a estar publicado para otros estudiantes.',
+      tipo: 'favor',
+      idReferencia: favorId,
+    );
+  }
+
+  /// El autor cancela su favor (publicado o en curso). Evento Cancelado (RF06).
+  Future<void> cancelarFavorAutor(String favorId, {required String idAutor}) async {
+    _verificarSesion(idAutor);
+    final salas = await _salasFavor(favorId, idAutor);
+    String? ayudante;
+    var titulo = '';
+    final autorRef = _usuariosRef.doc(idAutor);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(_favoresRef.doc(favorId));
+      if (!snap.exists) throw Exception('El favor no existe.');
+      final favor = FavorModel.fromMap(snap.data() as Map<String, dynamic>, favorId);
+      if (favor.idAutor != idAutor) throw Exception('Solo el autor puede cancelar el favor.');
+      if (!favor.esPublicado && !favor.esAceptado) {
+        throw Exception('Este favor ya no se puede cancelar.');
+      }
+      final autorSnap = await tx.get(autorRef);
+      ayudante = favor.idAyudante;
+      titulo = favor.titulo;
+      tx.update(_favoresRef.doc(favorId), {
+        'estado': 'Cancelado',
+        'soloLectura': true,
+        'fechaCancelacion': FieldValue.serverTimestamp(),
+      });
+      // El favor no se realizó: se descuentan los puntos de publicarlo.
+      if (autorSnap.exists) {
+        tx.update(
+          autorRef,
+          revertirPublicacion(autorSnap.data() as Map<String, dynamic>),
+        );
+      }
+      for (final s in salas) {
+        tx.update(s.reference, {'soloLectura': true});
+      }
+    });
+    final idAyudante = ayudante;
+    if (idAyudante != null && idAyudante.isNotEmpty) {
+      await _notif.enviar(
+        idDestinatario: idAyudante,
+        titulo: '🚫 Favor cancelado',
+        mensaje: 'El autor canceló «$titulo».',
+        tipo: 'favor',
+        idReferencia: favorId,
+      );
+    }
   }
 
   /// Abre la sala existente y recupera conversaciones de versiones anteriores.
@@ -285,6 +376,10 @@ class FavorService {
     final favorRef = _favoresRef.doc(favorId);
     // Incluye salas de versiones anteriores sin perder su historial.
     final salas = await _salasFavor(favorId, idAyudante);
+    var insigniasAyudante = <String>[];
+    var insigniasAutor = <String>[];
+    var autor = '';
+    var titulo = '';
     await _firestore.runTransaction((tx) async {
       final snapshot = await tx.get(favorRef);
       if (!snapshot.exists) throw Exception('El favor no existe.');
@@ -300,9 +395,11 @@ class FavorService {
       if (!favor.esAceptado) {
         throw Exception('El favor debe estar Aceptado para entregar.');
       }
-      final usuarioRef = _usuariosRef.doc(idAyudante);
-      final usuario = await tx.get(usuarioRef);
-      if (!usuario.exists) {
+      final ayudanteRef = _usuariosRef.doc(idAyudante);
+      final autorRef = _usuariosRef.doc(favor.idAutor);
+      final ayudanteSnap = await tx.get(ayudanteRef);
+      final autorSnap = await tx.get(autorRef);
+      if (!ayudanteSnap.exists) {
         throw Exception('No se encontró el perfil del ayudante.');
       }
       tx.update(favorRef, {
@@ -311,11 +408,44 @@ class FavorService {
         'calificacionHabilitada': true,
         'fechaEntrega': FieldValue.serverTimestamp(),
       });
-      tx.update(usuarioRef, {'favoresCompletados': FieldValue.increment(1)});
+      // RF14: contadores e insignias de ambos participantes.
+      final cAyudante = calcularEstadisticas(
+        ayudanteSnap.data() as Map<String, dynamic>,
+        favoresCompletados: 1,
+        puntos: AppConstants.puntosFavorCompletado,
+      );
+      tx.update(ayudanteRef, cAyudante.actualizacion);
+      if (autorSnap.exists) {
+        final cAutor = calcularEstadisticas(
+          autorSnap.data() as Map<String, dynamic>,
+          puntos: AppConstants.puntosFavorRecibido,
+        );
+        tx.update(autorRef, cAutor.actualizacion);
+        insigniasAutor = cAutor.insigniasNuevas;
+      }
+      insigniasAyudante = cAyudante.insigniasNuevas;
+      autor = favor.idAutor;
+      titulo = favor.titulo;
       for (final chat in salas) {
         tx.update(chat.reference, {'soloLectura': true});
       }
     });
+    await _notif.enviar(
+      idDestinatario: autor,
+      titulo: '📦 ¡Favor entregado!',
+      mensaje: '«$titulo» quedó finalizado. Califica a quien te ayudó.',
+      tipo: 'favor',
+      idReferencia: favorId,
+    );
+    await _notif.enviar(
+      idDestinatario: idAyudante,
+      titulo: '⭐ +${AppConstants.puntosFavorCompletado} puntos',
+      mensaje: 'Completaste «$titulo». ¡Gracias por ayudar!',
+      tipo: 'favor',
+      idReferencia: favorId,
+    );
+    await _notif.enviarInsignias(idAyudante, insigniasAyudante);
+    await _notif.enviarInsignias(autor, insigniasAutor);
   }
 
   // ==========================================
@@ -351,9 +481,13 @@ class FavorService {
     final calificacionRef = _calificacionesRef.doc(
       calificacionId(favorId, idAutorCalificador),
     );
+    var nuevas = <String>[];
+    var titulo = '';
     await _firestore.runTransaction((tx) async {
       final favorSnap = await tx.get(_favoresRef.doc(favorId));
       final existente = await tx.get(calificacionRef);
+      final destinoRef = _usuariosRef.doc(idDestinatario);
+      final destinoSnap = await tx.get(destinoRef);
       if (!favorSnap.exists) throw Exception('El favor no existe.');
       final favor = FavorModel.fromMap(
         favorSnap.data() as Map<String, dynamic>,
@@ -389,7 +523,31 @@ class FavorService {
         ...calificacion.toMap(),
         'fechaCreacion': FieldValue.serverTimestamp(),
       });
+      tx.update(_favoresRef.doc(favorId), {
+        'calificadoPor': FieldValue.arrayUnion([idAutorCalificador]),
+      });
+      // RF09: promedio = suma de estrellas / cantidad de calificaciones.
+      if (destinoSnap.exists) {
+        final c = calcularEstadisticas(
+          destinoSnap.data() as Map<String, dynamic>,
+          estrellas: estrellas,
+          puntos: estrellas * AppConstants.puntosPorEstrella,
+        );
+        tx.update(destinoRef, c.actualizacion);
+        nuevas = c.insigniasNuevas;
+      }
+      titulo = favor.titulo;
     });
+    await _notif.enviar(
+      idDestinatario: idDestinatario,
+      titulo: '⭐ Te calificaron con $estrellas estrella(s)',
+      mensaje: comentario.trim().isEmpty
+          ? 'Por el favor «$titulo».'
+          : '«${comentario.trim()}» · $titulo',
+      tipo: 'favor',
+      idReferencia: favorId,
+    );
+    await _notif.enviarInsignias(idDestinatario, nuevas);
   }
 
   Future<void> crearReporte({
@@ -421,7 +579,8 @@ class FavorService {
           : idReportante == favor.idAyudante
           ? favor.idAutor
           : null;
-      if (!favor.esEntregado || otro != idReportado) {
+      if ((!favor.esEntregado && !favor.esAceptado && !favor.esCancelado) ||
+          otro != idReportado) {
         throw Exception(
           'El reporte requiere un favor entregado entre ambos participantes.',
         );
@@ -465,6 +624,30 @@ class FavorService {
         .toList();
   }
 
+  /// RF16: avisa (una sola vez) de los favores propios sin aceptar en 24 h.
+  Future<int> revisarFavoresVencidos(String idAutor) async {
+    _verificarSesion(idAutor);
+    final snap = await _favoresRef.where('idAutor', isEqualTo: idAutor).get();
+    var avisados = 0;
+    for (final doc in snap.docs) {
+      final favor = FavorModel.fromMap(doc.data() as Map<String, dynamic>, doc.id);
+      if (!favor.esPublicado || favor.yaAvisado24h) continue;
+      if (DateTime.now().difference(favor.fechaCreacion) < const Duration(hours: 24)) {
+        continue;
+      }
+      await doc.reference.update({'yaAvisado': true, 'yaAvisado24h': true});
+      await _notif.enviar(
+        idDestinatario: idAutor,
+        titulo: '⏰ Tu favor lleva 24 h sin aceptar',
+        mensaje: '«${favor.titulo}»: puedes republicarlo o eliminarlo desde Mis favores.',
+        tipo: 'favor',
+        idReferencia: favor.id,
+      );
+      avisados++;
+    }
+    return avisados;
+  }
+
   Future<void> republicarFavor(String favorId, {required String idAutor}) =>
       _gestionarPublicado(favorId, idAutor: idAutor, retirar: false);
 
@@ -486,6 +669,17 @@ class FavorService {
         throw Exception(
           'Solo puedes borrar tus favores publicados o retirados.',
         );
+      }
+      // Un favor retirado/cancelado ya descontó sus puntos al cancelarse.
+      if (favor.esPublicado) {
+        final autorRef = _usuariosRef.doc(idAutor);
+        final autorSnap = await tx.get(autorRef);
+        if (autorSnap.exists) {
+          tx.update(
+            autorRef,
+            revertirPublicacion(autorSnap.data() as Map<String, dynamic>),
+          );
+        }
       }
       tx.delete(documento);
     });
@@ -519,6 +713,16 @@ class FavorService {
           'Puedes republicar cuando pasen 24 horas sin ser aceptado.',
         );
       }
+      if (retirar) {
+        final autorRef = _usuariosRef.doc(idAutor);
+        final autorSnap = await tx.get(autorRef);
+        if (autorSnap.exists) {
+          tx.update(
+            autorRef,
+            revertirPublicacion(autorSnap.data() as Map<String, dynamic>),
+          );
+        }
+      }
       tx.update(
         favorRef,
         retirar
@@ -540,6 +744,17 @@ class FavorService {
   // RNF02: FEED PAGINADO DE FAVORES (<2 Segundos)
   // ==========================================
   /// Obtiene los favores publicados paginados mediante cursores de Firestore (RNF02)
+  /// Primera página del feed en tiempo real: lo que publican otros aparece solo.
+  Stream<QuerySnapshot> escucharFeed({int limit = 20, String? filtroTipo}) {
+    Query query = _favoresRef
+        .where('estado', isEqualTo: 'Publicado')
+        .orderBy('fechaCreacion', descending: true);
+    if (filtroTipo != null && filtroTipo.isNotEmpty && filtroTipo != 'Todos') {
+      query = query.where('tipoServicio', isEqualTo: filtroTipo);
+    }
+    return query.limit(limit).snapshots();
+  }
+
   Future<QuerySnapshot> obtenerFavoresPaginados({
     DocumentSnapshot? lastDocument,
     int limit = 10,

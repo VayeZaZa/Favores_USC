@@ -1,11 +1,15 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../../config/app_theme.dart';
 import '../../models/favor_model.dart';
+import '../../models/usuario_model.dart';
+import '../../services/notificacion_service.dart';
+import '../../widgets/app_image.dart';
+import '../../widgets/selector_imagen.dart';
+import 'perfil_publico_screen.dart';
+import 'perfil_widgets.dart';
+import 'premios_screen.dart';
 import '../../services/auth_service.dart';
 import '../../services/perfil_service.dart';
 import '../auth/welcome_screen.dart';
@@ -21,13 +25,11 @@ class PerfilScreen extends StatefulWidget {
 
 class _PerfilScreenState extends State<PerfilScreen> {
   static const _navy = Color(0xFF111B43);
-  static const _panelBlue = Color(0xFF28365F);
   static const _softBlue = Color(0xFFA9BDE9);
   static const _gold = Color(0xFFFFD981);
 
   final _authService = AuthService();
   final _perfilService = PerfilService();
-  final _imagePicker = ImagePicker();
   bool _subiendoFoto = false;
   bool _cerrandoSesion = false;
   bool _enviandoEnlace = false;
@@ -47,17 +49,11 @@ class _PerfilScreenState extends State<PerfilScreen> {
     if (uid == null || _subiendoFoto) return;
 
     try {
-      final foto = await _imagePicker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 85,
-      );
+      final foto = await elegirImagen(context, titulo: 'Foto de perfil');
       if (foto == null || !mounted) return;
 
       setState(() => _subiendoFoto = true);
-      await _perfilService.guardarFotoPerfil(
-        uid: uid,
-        archivo: File(foto.path),
-      );
+      await _perfilService.guardarFotoPerfil(uid: uid, imagen: foto);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -117,6 +113,7 @@ class _PerfilScreenState extends State<PerfilScreen> {
     setState(() => _cerrandoSesion = true);
 
     try {
+      NotificacionService.instancia.detener();
       await _authService.cerrarSesion();
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
@@ -157,7 +154,18 @@ class _PerfilScreenState extends State<PerfilScreen> {
       appBar: AppBar(
         backgroundColor: _navy,
         foregroundColor: Colors.white,
+        automaticallyImplyLeading: false,
         title: const Text('Mi perfil'),
+        actions: [
+          IconButton(
+            tooltip: 'Ver como lo ven los demás',
+            icon: const Icon(Icons.visibility_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(builder: (_) => PerfilPublicoScreen(uid: uid)),
+            ),
+          ),
+        ],
       ),
       body: StreamBuilder<Map<String, dynamic>?>(
         stream: _perfilService.observarPerfil(uid),
@@ -188,12 +196,7 @@ class _PerfilScreenState extends State<PerfilScreen> {
     final semestre = (perfil['semestre'] as num?)?.toInt() ?? 1;
     final telefono = _texto(perfil['phone_number'] ?? perfil['telefono'])
         .ifEmpty('Teléfono sin registrar');
-    final favoresCompletados = _numero(perfil['favoresCompletados']);
-    final objetosDevueltos = _numero(perfil['objetosDevueltos']);
-    final promedio =
-        (perfil['promedioCalificacion'] as num?)?.toDouble() ??
-        (perfil['promedio'] as num?)?.toDouble() ??
-        0.0;
+    final usuarioModelo = UsuarioModel.fromMap(perfil, uid);
     final insignias = _insignias(perfil['insignias']);
 
     return SingleChildScrollView(
@@ -205,20 +208,28 @@ class _PerfilScreenState extends State<PerfilScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _encabezado(nombre: nombre, correo: correo, fotoUrl: fotoUrl),
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
+              NivelPuntos(
+                puntos: usuarioModelo.puntos,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => const PremiosScreen()),
+                ),
+              ),
+              const SizedBox(height: 16),
               _tarjeta(
                 titulo: 'Información personal',
                 icono: Icons.badge_outlined,
                 child: Column(
                   children: [
                     _dato(Icons.school_outlined, 'Programa', programa),
-                    const Divider(color: Colors.white12, height: 20),
+                    const SizedBox(height: 20),
                     _dato(
                       Icons.calendar_month_outlined,
                       'Semestre',
                       '$semestre',
                     ),
-                    const Divider(color: Colors.white12, height: 20),
+                    const SizedBox(height: 20),
                     _dato(Icons.phone_outlined, 'Teléfono', telefono),
                     const SizedBox(height: 8),
                     Align(
@@ -250,48 +261,34 @@ class _PerfilScreenState extends State<PerfilScreen> {
               _tarjeta(
                 titulo: 'Tu recorrido',
                 icono: Icons.insights_rounded,
-                child: Row(
+                child: EstadisticasUsuario(usuario: usuarioModelo),
+              ),
+              const SizedBox(height: 16),
+              _tarjeta(
+                titulo: 'Insignias (${insignias.length})',
+                icono: Icons.workspace_premium_outlined,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: _estadistica(
-                        Icons.volunteer_activism_outlined,
-                        '$favoresCompletados',
-                        'Favores',
-                      ),
+                    Wrap(
+                      spacing: 9,
+                      runSpacing: 9,
+                      children: [for (final c in insignias) InsigniaChip(codigo: c)],
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _estadistica(
-                        Icons.inventory_2_outlined,
-                        '$objetosDevueltos',
-                        'Objetos devueltos',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _estadistica(
-                        Icons.star_rounded,
-                        promedio.toStringAsFixed(1),
-                        'Promedio',
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(builder: (_) => const PremiosScreen(tabInicial: 1)),
+                        ),
+                        icon: const Icon(Icons.leaderboard_outlined, size: 17),
+                        label: const Text('Ver ranking'),
+                        style: TextButton.styleFrom(foregroundColor: _gold),
                       ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 16),
-              _tarjeta(
-                titulo: 'Insignias',
-                icono: Icons.workspace_premium_outlined,
-                child: insignias.isEmpty
-                    ? const Text(
-                        'Aún no tienes insignias.',
-                        style: TextStyle(color: _softBlue),
-                      )
-                    : Wrap(
-                        spacing: 9,
-                        runSpacing: 9,
-                        children: insignias.map(_insignia).toList(),
-                      ),
               ),
               const SizedBox(height: 16),
               _seccionFavores(uid),
@@ -348,7 +345,6 @@ class _PerfilScreenState extends State<PerfilScreen> {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
       ),
       child: Column(
         children: [
@@ -363,16 +359,13 @@ class _PerfilScreenState extends State<PerfilScreen> {
                 child: CircleAvatar(
                   radius: 55,
                   backgroundColor: _navy,
-                  backgroundImage: fotoUrl.isEmpty
-                      ? null
-                      : NetworkImage(fotoUrl),
                   child: fotoUrl.isEmpty
                       ? const Icon(
                           Icons.person_rounded,
                           color: _softBlue,
                           size: 54,
                         )
-                      : null,
+                      : ClipOval(child: AppImage(fotoUrl, width: 110, height: 110, mostrarNombre: false)),
                 ),
               ),
               Positioned(
@@ -431,7 +424,8 @@ class _PerfilScreenState extends State<PerfilScreen> {
             label: Text(_subiendoFoto ? 'Subiendo foto…' : 'Cambiar foto'),
             style: OutlinedButton.styleFrom(
               foregroundColor: _gold,
-              side: const BorderSide(color: Color(0x66FFD981)),
+              side: BorderSide.none,
+              backgroundColor: _gold.withValues(alpha: 0.14),
               shape: const StadiumBorder(),
               textStyle: const TextStyle(fontWeight: FontWeight.w700),
             ),
@@ -449,9 +443,8 @@ class _PerfilScreenState extends State<PerfilScreen> {
     return Container(
       padding: const EdgeInsets.all(17),
       decoration: BoxDecoration(
-        color: _panelBlue,
+        color: const Color(0xFF1E2A55),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -503,88 +496,18 @@ class _PerfilScreenState extends State<PerfilScreen> {
     );
   }
 
-  Widget _estadistica(IconData icono, String valor, String etiqueta) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 92),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 11),
-      decoration: BoxDecoration(
-        color: _navy.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(15),
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icono, color: _gold, size: 19),
-          const SizedBox(height: 5),
-          Text(
-            valor,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          Text(
-            etiqueta,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            style: const TextStyle(color: _softBlue, fontSize: 10),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _insignia(String codigo) {
-    final etiqueta = codigo
-        .replaceAll('_', ' ')
-        .split(' ')
-        .map(
-          (palabra) => palabra.isEmpty
-              ? palabra
-              : '${palabra[0].toUpperCase()}${palabra.substring(1)}',
-        )
-        .join(' ');
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-      decoration: BoxDecoration(
-        color: _gold.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _gold.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.workspace_premium_rounded, size: 17, color: _gold),
-          const SizedBox(width: 6),
-          Text(
-            etiqueta,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _seguridadCuenta() {
     final cuenta = _authService.currentUser;
     final correo = cuenta?.email ?? '';
-    final estado = cuenta?.emailVerified == true
-        ? 'Verificado'
-        : AuthService.estaExentoDeVerificacion(correo)
-            ? 'Cuenta de demostración'
-            : 'Pendiente de verificar';
+    final estado = correo.isEmpty ? 'Sin correo' : correo;
     return _tarjeta(
-      titulo: 'Seguridad de la cuenta',
+      titulo: 'Cuenta',
       icono: Icons.shield_outlined,
       child: Column(
         children: [
           _dato(Icons.mail_outline, 'Correo', estado),
+          const SizedBox(height: 6),
+          _dato(Icons.verified_user_outlined, 'Estado', 'Activa'),
           TextButton.icon(
             style: TextButton.styleFrom(foregroundColor: _gold),
             icon: const Icon(Icons.key_rounded),
@@ -762,8 +685,6 @@ class _PerfilScreenState extends State<PerfilScreen> {
 
   String _texto(dynamic valor) => valor is String ? valor.trim() : '';
 
-  int _numero(dynamic valor) => valor is num ? valor.toInt() : 0;
-
   List<String> _insignias(dynamic valor) {
     if (valor is List) return valor.whereType<String>().toList();
     if (valor is String && valor.isNotEmpty) return [valor];
@@ -843,19 +764,19 @@ class _EditarPerfilDialogState extends State<_EditarPerfilDialog> {
       prefixIcon: Icon(icono, color: _softBlue, size: 19),
       filled: true,
       fillColor: _navy.withValues(alpha: 0.45),
-      enabledBorder: OutlineInputBorder(
+      enabledBorder: BordeCampo(
         borderRadius: BorderRadius.circular(15),
-        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+        borderSide: BorderSide.none,
       ),
-      focusedBorder: OutlineInputBorder(
+      focusedBorder: BordeCampo(
         borderRadius: BorderRadius.circular(15),
         borderSide: const BorderSide(color: _gold, width: 1.5),
       ),
-      errorBorder: OutlineInputBorder(
+      errorBorder: BordeCampo(
         borderRadius: BorderRadius.circular(15),
         borderSide: const BorderSide(color: AppTheme.errorColor),
       ),
-      focusedErrorBorder: OutlineInputBorder(
+      focusedErrorBorder: BordeCampo(
         borderRadius: BorderRadius.circular(15),
         borderSide: const BorderSide(color: AppTheme.errorColor, width: 1.5),
       ),

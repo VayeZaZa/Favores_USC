@@ -20,6 +20,13 @@ class _ServicioControlado implements FavorService {
   }
 
   @override
+  Stream<QuerySnapshot> escucharFeed({int limit = 20, String? filtroTipo}) {
+    final solicitud = Completer<QuerySnapshot>();
+    solicitudes.add(solicitud);
+    return Stream.fromFuture(solicitud.future);
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

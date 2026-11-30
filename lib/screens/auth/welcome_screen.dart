@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'favores_brand.dart';
 import 'login_screen.dart';
@@ -102,7 +103,13 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: _pantalla(context),
+      );
+
+  Widget _pantalla(BuildContext context) {
     return Scaffold(
       backgroundColor: _navy,
       body: Stack(

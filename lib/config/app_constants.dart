@@ -1,7 +1,14 @@
 /// Constantes del sistema FAVORES USC
 class AppConstants {
-  // Dominio institucional obligatorio (RF01, RN01)
-  static const String emailDomain = '@usc.edu.co';
+  // Registro abierto: se acepta cualquier correo válido para que todos los
+  // compañeros puedan probar la app sin verificar el correo institucional.
+
+  // Puntos de la comunidad (gamificación)
+  static const int puntosFavorCompletado = 20; // quien ayuda
+  static const int puntosFavorRecibido = 5; // quien pidió y quedó entregado
+  static const int puntosObjetoDevuelto = 30; // quien devuelve un objeto
+  static const int puntosPorEstrella = 2; // por cada estrella recibida
+  static const int puntosPublicar = 2; // por publicar un favor u objeto
 
   // Monto mínimo para publicar un favor en COP (RF03)
   static const int minPagoFavor = 1000;

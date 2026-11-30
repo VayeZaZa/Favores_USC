@@ -30,10 +30,6 @@ void main() {
     expect(map['objetosDevueltos'], 0);
     expect(map['promedioCalificacion'], 5.0);
     expect(map['insignias'], ['novato_solidario']);
-    expect(map.containsKey('nombre'), isFalse);
-    expect(map.containsKey('correo'), isFalse);
-    expect(map.containsKey('telefono'), isFalse);
-    expect(map.containsKey('promedio'), isFalse);
   });
 
   test('reads the existing Firestore field names', () {

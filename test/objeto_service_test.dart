@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:favores_usc/services/cloudinary_service.dart';
 import 'package:favores_usc/services/objeto_service.dart';
+import 'package:favores_usc/widgets/selector_imagen.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _SubidaDePrueba extends CloudinaryService {
@@ -13,6 +14,14 @@ class _SubidaDePrueba extends CloudinaryService {
     File imagen, {
     String folder = 'objetos_fotos',
   }) async => respuesta;
+
+  @override
+  Future<String> subirSeleccion(ImagenSeleccionada imagen, {String folder = 'favores_fotos'}) async {
+    if (imagen.esBiblioteca) return imagen.lib!;
+    final url = respuesta;
+    if (url == null) throw Exception('No se pudo subir la foto.');
+    return url;
+  }
 }
 
 void main() {

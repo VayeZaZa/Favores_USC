@@ -1,13 +1,13 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../config/app_theme.dart';
 import '../../models/objeto_model.dart';
+import '../../providers/chat_provider.dart';
 import '../../providers/objeto_provider.dart';
 import '../../services/auth_service.dart';
+import '../../widgets/selector_imagen.dart';
+import '../chat/chat_room_screen.dart';
 
 /// Modal para Reclamación de Objeto ("Lo encontré" / "Es mío") (RF11, RF12)
 /// - Adjuntar obligatoriamente una foto como prueba para continuar
@@ -34,9 +34,8 @@ class ReclamarObjetoModal extends ConsumerStatefulWidget {
 
 class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
   final _mensajeController = TextEditingController();
-  File? _fotoPrueba;
+  ImagenSeleccionada? _fotoPrueba;
   bool _isSubmitting = false;
-  final ImagePicker _picker = ImagePicker();
 
   @override
   void dispose() {
@@ -44,23 +43,13 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
     super.dispose();
   }
 
-  Future<void> _tomarFoto(ImageSource source) async {
-    try {
-      final picked = await _picker.pickImage(source: source, imageQuality: 80);
-      if (picked != null && mounted) {
-        setState(() {
-          _fotoPrueba = File(picked.path);
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error seleccionando imagen: $e'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-    }
+  Future<void> _tomarFoto() async {
+    final imagen = await elegirImagen(
+      context,
+      titulo: 'Foto de prueba',
+      categoriaInicial: 'Objetos',
+    );
+    if (imagen != null && mounted) setState(() => _fotoPrueba = imagen);
   }
 
   Future<void> _enviarReclamacion() async {
@@ -101,19 +90,22 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
 
     try {
       final objetoService = ref.read(objetoServiceProvider);
-      final nombreReclamante =
-          user.displayName ?? user.email?.split('@').first ?? 'Estudiante USC';
+      final nombreReclamante = await ref.read(chatServiceProvider).miNombre();
 
-      await objetoService.reclamarObjeto(
+      final chatId = await objetoService.reclamarObjeto(
         idObjeto: widget.objeto.id,
         idReclamante: user.uid,
         nombreReclamante: nombreReclamante,
-        fotoPrueba: _fotoPrueba!,
+        prueba: _fotoPrueba!,
         mensajeAdicional: _mensajeController.text.trim(),
       );
 
       if (!mounted) return;
-      Navigator.pop(context); // Cerrar modal
+      final navegador = Navigator.of(context);
+      navegador.pop(); // Cerrar modal
+      navegador.push(
+        MaterialPageRoute<void>(builder: (_) => ChatRoomScreen(salaId: chatId)),
+      );
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -128,7 +120,7 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
       setState(() => _isSubmitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error al enviar reclamación: $e'),
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -170,7 +162,7 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: AppTheme.primaryColor.withOpacity(0.1),
+                    color: AppTheme.primaryColor.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
@@ -214,7 +206,6 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
               decoration: BoxDecoration(
                 color: const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
               child: const Row(
                 children: [
@@ -258,7 +249,7 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
                     : 'Ej. Mi cartera tiene un cierre dorado y la perdí cerca del salón 1405.',
                 filled: true,
                 fillColor: const Color(0xFFF8FAFC),
-                border: OutlineInputBorder(
+                border: BordeCampo(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
                 ),
@@ -282,11 +273,10 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(16),
-                    child: Image.file(
-                      _fotoPrueba!,
+                    child: VistaImagenSeleccionada(
+                      imagen: _fotoPrueba!,
                       height: 160,
                       width: double.infinity,
-                      fit: BoxFit.cover,
                     ),
                   ),
                   Positioned(
@@ -308,42 +298,19 @@ class _ReclamarObjetoModalState extends ConsumerState<ReclamarObjetoModal> {
                 ],
               )
             else
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _tomarFoto(ImageSource.camera),
-                      icon: const Icon(
-                        Icons.camera_alt,
-                        color: AppTheme.primaryColor,
-                      ),
-                      label: const Text('Cámara'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _tomarFoto,
+                  icon: const Icon(Icons.add_a_photo_outlined, color: AppTheme.primaryColor),
+                  label: const Text('Cámara · Galería · Biblioteca'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _tomarFoto(ImageSource.gallery),
-                      icon: const Icon(
-                        Icons.photo_library,
-                        color: AppTheme.primaryColor,
-                      ),
-                      label: const Text('Galería'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             const SizedBox(height: 16),
 

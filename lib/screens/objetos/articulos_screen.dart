@@ -1,15 +1,14 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../config/app_theme.dart';
 import '../../models/objeto_model.dart';
+import '../../providers/app_providers.dart';
 import '../../providers/objeto_provider.dart';
 import '../../services/auth_service.dart';
-import '../chat/chat_room_screen.dart';
-import '../widgets/confirmar_borrado.dart';
-import 'objetos_demostracion.dart';
-import 'reclamar_objeto_modal.dart';
+import '../../widgets/app_image.dart';
+import 'objeto_detalle_screen.dart';
 import 'reportar_objeto_screen.dart';
 
 /// Pantalla Principal de Artículos Perdidos y Encontrados (RF10, RF11, RF12, RF13)
@@ -26,7 +25,6 @@ class ArticulosScreen extends ConsumerStatefulWidget {
 
 class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
   String _tabActiva = 'perdido'; // 'perdido' | 'encontrado' | 'todos'
-  String? _borrandoId;
   bool _buscando = false;
   String _consulta = '';
 
@@ -34,41 +32,8 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
       .replaceAll('á', 'a').replaceAll('é', 'e').replaceAll('í', 'i')
       .replaceAll('ó', 'o').replaceAll('ú', 'u');
 
-  Future<void> _eliminarReporte(ObjetoModel objeto) async {
-    if (_borrandoId != null) return;
-    final confirmado = await confirmarBorradoPublicacion(
-      context,
-      tipo: 'reporte',
-      titulo: objeto.titulo,
-    );
-    if (!confirmado || !mounted || _borrandoId != null) return;
-    setState(() => _borrandoId = objeto.id);
-    try {
-      await ref.read(objetoServiceProvider).eliminarObjeto(objeto.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Reporte borrado.')));
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _borrandoId = null);
-    }
-  }
-
   Widget _listaObjetos(List<ObjetoModel> objetos, String miUid) {
-    final objetosConMuestras = [
-      ...crearObjetosDemostracion(),
-      ...objetos.where(
-        (objeto) =>
-            !(objeto.titulo.trim().toLowerCase() == 'llaves con llavero usc' &&
-                objeto.nombreDueno.trim().toLowerCase() == 'valeria martínez'),
-      ),
-    ];
+    final objetosConMuestras = objetos;
     final palabras = _normalizar(_consulta).split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     final objetosFiltrados = objetosConMuestras.where((objeto) {
       if (_tabActiva != 'todos' && objeto.tipo.toLowerCase() != _tabActiva) return false;
@@ -125,9 +90,12 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
       backgroundColor: AppTheme.surfaceColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
         elevation: 0,
         centerTitle: true,
-        leading: Navigator.canPop(context)
+        // Depende de esta ruta: como pestaña no lleva flecha aunque haya
+        // otra pantalla abierta encima.
+        leading: (ModalRoute.of(context)?.canPop ?? false)
             ? IconButton(
                 icon: const Icon(
                   Icons.arrow_back_ios_new,
@@ -179,6 +147,7 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
                     child: _buildTabButton(
@@ -290,6 +259,7 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
               borderRadius: BorderRadius.circular(30),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
+            minimumSize: const Size(0, 52),
           ),
         ),
       ),
@@ -313,7 +283,7 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
           boxShadow: esActivo
               ? [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.06),
+                    color: Colors.black.withValues(alpha: 0.06),
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   ),
@@ -351,153 +321,25 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
     return nombresGenericos.contains(nombre.toLowerCase()) ? null : nombre;
   }
 
-  String? _fotoIlustrativa(ObjetoModel objeto) {
-    final titulo = objeto.titulo.toLowerCase();
-    if (titulo.contains('llave')) {
-      return 'assets/images/objetos_llaves_demo.png';
-    }
-    if (titulo.contains('cartera rosada')) {
-      return 'assets/images/objetos_cartera_demo.png';
-    }
-    return null;
-  }
-
   Widget _fotoObjeto(ObjetoModel objeto, {BoxFit fit = BoxFit.cover}) {
-    final ilustracion = _fotoIlustrativa(objeto);
-    final alternativa = ilustracion == null
-        ? _buildPlaceholderFoto(objeto)
-        : Image.asset(
-            ilustracion,
-            fit: fit,
-            errorBuilder: (_, _, _) => _buildPlaceholderFoto(objeto),
-          );
     final url = objeto.urlFoto.trim();
     return url.isEmpty
-        ? alternativa
-        : CachedNetworkImage(
-            imageUrl: url,
-            fit: fit,
-            placeholder: (_, _) => _buildPlaceholderFoto(objeto),
-            errorWidget: (_, _, _) => alternativa,
-          );
+        ? _buildPlaceholderFoto(objeto)
+        : AppImage(url, fit: fit, mostrarNombre: false, placeholder: _buildPlaceholderFoto(objeto));
   }
 
-  Future<void> _mostrarDetalle(ObjetoModel objeto, String miUid) async {
-    final autor = _autorVisible(objeto);
-    final esDueno = !objeto.esDemostracion && objeto.idDueno == miUid;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (detalleContext) {
-        final tema = Theme.of(detalleContext);
-        return FractionallySizedBox(
-          heightFactor: .90,
-          child: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: AspectRatio(
-                          aspectRatio: 4 / 3,
-                          child: _fotoObjeto(objeto, fit: BoxFit.contain),
-                        ),
-                      ),
-                      if (!objeto.esDemostracion &&
-                          objeto.urlFoto.trim().isEmpty &&
-                          _fotoIlustrativa(objeto) != null)
-                        const Text('Imagen ilustrativa'),
-                      const SizedBox(height: 16),
-                      Text(
-                        objeto.esPerdido ? 'Perdido' : 'Encontrado',
-                        style: tema.textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(objeto.titulo, style: tema.textTheme.headlineSmall),
-                      if (autor != null) Text('Por $autor'),
-                      const SizedBox(height: 12),
-                      Text(
-                        objeto.lugarCampus,
-                        style: tema.textTheme.titleSmall,
-                      ),
-                      if (objeto.descripcion.trim().isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Text(objeto.descripcion),
-                      ],
-                      if (objeto.esEncontrado && objeto.dondeQuedo.isNotEmpty)
-                        Text(objeto.dondeQuedo),
-                      if (!objeto.esPublicado)
-                        Text('Estado: ${objeto.estadoActual}'),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (esDueno)
-                        const Text('Tu reporte', textAlign: TextAlign.center),
-                      if (objeto.puedeEliminar(miUid) && esDueno)
-                        TextButton.icon(
-                          onPressed: _borrandoId == null
-                              ? () {
-                                  Navigator.pop(detalleContext);
-                                  _eliminarReporte(objeto);
-                                }
-                              : null,
-                          icon: const Icon(Icons.delete_outline_rounded),
-                          label: const Text('Borrar reporte'),
-                        ),
-                      if (!objeto.esDemostracion && !esDueno)
-                        TextButton.icon(
-                          onPressed: () {
-                            Navigator.of(detalleContext).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => ChatRoomScreen(
-                                  idReferencia: objeto.id,
-                                  tipoReferencia: 'objeto',
-                                  tituloReferencia: objeto.titulo,
-                                  otroUsuarioId: objeto.idDueno,
-                                  otroUsuarioNombre: autor ?? 'Reportante',
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.chat_bubble_outline_rounded),
-                          label: const Text('Chat'),
-                        ),
-                      if (objeto.esPublicado && !esDueno)
-                        ElevatedButton(
-                          onPressed: () => ReclamarObjetoModal.mostrar(
-                            detalleContext,
-                            objeto,
-                          ),
-                          child: Text(
-                            objeto.esPerdido ? 'Lo encontré' : 'Es mío',
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+  void _mostrarDetalle(ObjetoModel objeto, String miUid) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => ObjetoDetalleScreen(idObjeto: objeto.id)),
     );
   }
 
   Widget _buildObjetoCard(ObjetoModel objeto, String miUid) {
     final esPerdido = objeto.esPerdido;
-    final autor = _autorVisible(objeto);
+    // Nombre real y actual del perfil de quien publicó.
+    final perfil = ref.watch(perfilUsuarioProvider(objeto.idDueno)).valueOrNull;
+    final autor = (perfil?.nombre.isNotEmpty ?? false) ? perfil!.nombre : _autorVisible(objeto);
     final badgeBg = esPerdido
         ? const Color(0xFFFFE4E6)
         : const Color(0xFFD1FAE5);
@@ -516,7 +358,7 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
           borderRadius: BorderRadius.circular(20),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.03),
+              color: Colors.black.withValues(alpha: 0.03),
               blurRadius: 8,
               offset: const Offset(0, 3),
             ),
@@ -641,11 +483,13 @@ class _ArticulosScreenState extends ConsumerState<ArticulosScreen> {
                     const SizedBox(height: 6),
                   ],
 
-                  if (autor != null)
-                    Text(
-                      'Por $autor',
-                      style: Theme.of(context).textTheme.bodySmall,
+                  Text(
+                    objeto.idDueno == miUid ? 'Tu reporte' : 'Por ${autor ?? 'Estudiante USC'}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: objeto.idDueno == miUid ? FontWeight.w700 : null,
+                      color: objeto.idDueno == miUid ? AppTheme.primaryColor : null,
                     ),
+                  ),
                 ],
               ),
             ),

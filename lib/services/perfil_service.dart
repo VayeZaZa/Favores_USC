@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/favor_model.dart';
+import '../widgets/selector_imagen.dart';
 import 'cloudinary_service.dart';
 
 /// Lectura del perfil y persistencia de la foto de usuario.
@@ -20,59 +20,19 @@ class PerfilService {
   DocumentReference<Map<String, dynamic>> _perfilRef(String uid) =>
       _firestore.collection('usuarios').doc(uid);
 
+  /// RF15: los contadores y el promedio se leen ya calculados.
   Stream<Map<String, dynamic>?> observarPerfil(String uid) {
-    // El promedio se calcula sin permitir que otra persona edite este perfil.
-    return Stream.multi((eventos) {
-      Map<String, dynamic>? perfil;
-      double promedio = 0.0;
-      void publicar() {
-        final datos = perfil;
-        eventos.add(
-          datos == null
-              ? null
-              : {...datos, 'promedioCalificacion': promedio},
-        );
-      }
-
-      final perfilSub = _perfilRef(uid).snapshots().listen((snapshot) {
-        perfil = snapshot.data();
-        publicar();
-      }, onError: eventos.addError);
-      final notasSub = _firestore
-          .collection('calificaciones')
-          .where('idDestinatario', isEqualTo: uid)
-          .snapshots()
-          .listen((snapshot) {
-            final total = snapshot.docs.fold<double>(
-              0,
-              (suma, doc) =>
-                  suma + ((doc.data()['estrellas'] as num?)?.toDouble() ?? 0),
-            );
-            promedio = snapshot.docs.isEmpty
-                ? 0.0
-                : total / snapshot.docs.length;
-            publicar();
-          }, onError: eventos.addError);
-      eventos.onCancel = () {
-        unawaited(perfilSub.cancel());
-        unawaited(notasSub.cancel());
-      };
-    });
+    return _perfilRef(uid).snapshots().map((s) => s.data());
   }
 
   Future<String> guardarFotoPerfil({
     required String uid,
-    required File archivo,
+    required ImagenSeleccionada imagen,
   }) async {
-    final url = await _cloudinaryService.subirImagenObjeto(
-      archivo,
+    final url = await _cloudinaryService.subirSeleccion(
+      imagen,
       folder: 'usuarios_fotos',
     );
-
-    if (url == null || url.isEmpty) {
-      throw Exception('No se pudo subir la foto. Intenta de nuevo.');
-    }
-
     await _perfilRef(uid).update({'fotoPerfil': url});
     return url;
   }

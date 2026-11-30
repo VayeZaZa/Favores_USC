@@ -12,6 +12,8 @@ class CampusPicker extends StatelessWidget {
   final ValueChanged<String> onChanged;
 
   Future<void> _abrir(BuildContext context) async {
+    // Sin esto el teclado reaparece al cerrar el mapa y tapa el campo de pago.
+    FocusManager.instance.primaryFocus?.unfocus();
     final elegido = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -228,7 +230,6 @@ class _SelectorCampusState extends State<_SelectorCampus> {
               ),
             ),
           ),
-          const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
             child: Column(

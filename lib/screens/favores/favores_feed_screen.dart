@@ -1,5 +1,5 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:timeago/timeago.dart' as timeago;
@@ -7,15 +7,18 @@ import 'package:timeago/timeago.dart' as timeago;
 import '../../config/app_constants.dart';
 import '../../config/app_theme.dart';
 import '../../models/favor_model.dart';
+import '../../providers/app_providers.dart';
 import '../../providers/favor_provider.dart';
+import '../../widgets/app_image.dart';
+import '../home/notificaciones_screen.dart';
+import '../perfil/premios_screen.dart';
 import '../../utils/favor_load_failure.dart';
 import 'widgets/favor_load_error.dart';
 import 'widgets/favor_presentacion.dart';
 import 'crear_favor_screen.dart';
 import 'favor_detail_screen.dart';
-import 'mi_actividad_favores_screen.dart';
+import '../../widgets/avatar_usuario.dart';
 import '../objetos/articulos_screen.dart';
-import '../perfil/perfil_screen.dart';
 
 /// Feed Paginado de Favores ajustado 100% al Mockup (image7.png) y especificaciones del documento
 class FavoresFeedScreen extends ConsumerStatefulWidget {
@@ -84,12 +87,15 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
               !nombreAuth.contains('@')
         ? nombreAuth
         : 'Estudiante';
-    final nombreUsuario = nombreCompleto;
+    final nombreUsuario = nombreCompleto.split(' ').first;
+    final noLeidas = ref.watch(notificacionesNoLeidasProvider);
+    final miPerfil = ref.watch(miPerfilProvider).valueOrNull;
 
     return Scaffold(
       backgroundColor: AppTheme.surfaceColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
         elevation: 0,
         automaticallyImplyLeading: false,
         title: Column(
@@ -118,345 +124,392 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
         actions: [
           IconButton(
             icon: const Icon(
-              Icons.account_circle_outlined,
+              Icons.emoji_events_outlined,
               color: AppTheme.primaryColor,
             ),
-            tooltip: 'Mi perfil',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => const PerfilScreen()),
-              );
-            },
+            tooltip: 'Premios y ranking',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(builder: (_) => const PremiosScreen()),
+            ),
           ),
           IconButton(
             style: IconButton.styleFrom(
               backgroundColor: AppTheme.primaryColor,
               foregroundColor: Colors.white,
             ),
-            icon: const Icon(Icons.history_rounded, color: Colors.white),
-            tooltip: 'Mi actividad de favores',
-            onPressed: currentUser == null
-                ? null
-                : () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          MiActividadFavoresScreen(usuarioId: currentUser.uid),
-                    ),
-                  ),
+            icon: Badge(
+              isLabelVisible: noLeidas > 0,
+              label: Text('$noLeidas'),
+              child: const Icon(
+                Icons.notifications_none_rounded,
+                color: Colors.white,
+              ),
+            ),
+            tooltip: 'Notificaciones',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => const NotificacionesScreen(),
+              ),
+            ),
           ),
-          const IconButton(
-            icon: Icon(Icons.chat_bubble_outline_rounded),
-            disabledColor: AppTheme.primaryColor,
-            tooltip: 'Chat',
-            onPressed: null,
-          ),
+          const SizedBox(width: 8),
         ],
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SizedBox(height: 12),
-
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+      body: RefreshIndicator(
+        onRefresh: () async {
+          await ref.read(favoresFeedProvider.notifier).cargarInicial();
+        },
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: _buildSectionCard(
-                      icon: Icons.volunteer_activism_rounded,
-                      title: 'Favores',
-                      subtitle: 'Pide o brinda una mano',
-                      colors: const [
-                        AppTheme.primaryColor,
-                        AppTheme.primaryLight,
-                      ],
-                      foreground: Colors.white,
-                      onTap: () => ref
-                          .read(favoresFeedProvider.notifier)
-                          .cambiarFiltro('Todos'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildSectionCard(
-                      icon: Icons.inventory_2_rounded,
-                      title: 'Reporte de objetos',
-                      subtitle: 'Perdidos y encontrados',
-                      colors: const [
-                        AppTheme.doradoClaro,
-                        AppTheme.doradoSuave,
-                      ],
-                      foreground: AppTheme.primaryColor,
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => const ArticulosScreen(),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
+                  const SizedBox(height: 12),
 
-          // Filtros rápidos de favores
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _buildCategoryChip(
-                  'Todos',
-                  Icons.grid_view_rounded,
-                  feedState.filtroTipo,
-                ),
-                _buildCategoryChip(
-                  'Apuntes',
-                  Icons.description_outlined,
-                  feedState.filtroTipo,
-                ),
-                _buildCategoryChip(
-                  'Domicilio',
-                  Icons.directions_bike_outlined,
-                  feedState.filtroTipo,
-                ),
-                MenuAnchor(
-                  builder: (context, controller, _) => _buildCategoryChip(
-                    'Más filtros',
-                    Icons.expand_more_rounded,
-                    const [
-                          'Todos',
-                          'Apuntes',
-                          'Domicilio',
-                        ].contains(feedState.filtroTipo)
-                        ? ''
-                        : 'Más filtros',
-                    onTap: controller.open,
-                  ),
-                  menuChildren: [
-                    for (final tipo in AppConstants.tiposFavores)
-                      if (tipo != 'Apuntes' && tipo != 'Domicilio')
-                        MenuItemButton(
-                          leadingIcon: tipo == feedState.filtroTipo
-                              ? const Icon(Icons.check)
-                              : null,
-                          onPressed: () => ref
-                              .read(favoresFeedProvider.notifier)
-                              .cambiarFiltro(tipo),
-                          child: Text(tipo),
-                        ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          // 2. Banner de Estadísticas (Gradiente Azul a Dorado del Mockup)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 24),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(20),
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF111B43), Color(0xFF28365F)],
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.blue.withValues(alpha: 0.2),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text(
-                          (resumen?['favoresPedidos'] as num?)
-                                  ?.toInt()
-                                  .toString() ??
-                              '—',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: _buildSectionCard(
+                              icon: Icons.volunteer_activism_rounded,
+                              title: 'Favores',
+                              subtitle: 'Pide o brinda una mano',
+                              colors: const [
+                                AppTheme.primaryColor,
+                                AppTheme.primaryLight,
+                              ],
+                              foreground: Colors.white,
+                              onTap: () => ref
+                                  .read(favoresFeedProvider.notifier)
+                                  .cambiarFiltro('Todos'),
+                            ),
                           ),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Mis Favores',
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(height: 35, width: 1, color: Colors.white30),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              ((resumen?['promedioCalificacion'] ??
-                                              resumen?['promedio'])
-                                          as num?)
-                                      ?.toStringAsFixed(1) ??
-                                  '0.0',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _buildSectionCard(
+                              icon: Icons.inventory_2_rounded,
+                              title: 'Objetos',
+                              subtitle: 'Perdidos y encontrados',
+                              colors: const [
+                                AppTheme.doradoClaro,
+                                AppTheme.doradoSuave,
+                              ],
+                              foreground: AppTheme.primaryColor,
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const ArticulosScreen(),
+                                ),
                               ),
                             ),
-                            SizedBox(width: 4),
-                            Icon(Icons.star, color: Colors.amber, size: 20),
-                          ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Filtros rápidos de favores
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _buildCategoryChip(
+                          'Todos',
+                          Icons.grid_view_rounded,
+                          feedState.filtroTipo,
                         ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Calificación',
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        _buildCategoryChip(
+                          'Apuntes',
+                          Icons.description_outlined,
+                          feedState.filtroTipo,
+                        ),
+                        _buildCategoryChip(
+                          'Domicilio',
+                          Icons.directions_bike_outlined,
+                          feedState.filtroTipo,
+                        ),
+                        MenuAnchor(
+                          builder: (context, controller, _) =>
+                              _buildCategoryChip(
+                                'Más filtros',
+                                Icons.expand_more_rounded,
+                                const [
+                                      'Todos',
+                                      'Apuntes',
+                                      'Domicilio',
+                                    ].contains(feedState.filtroTipo)
+                                    ? ''
+                                    : 'Más filtros',
+                                onTap: controller.open,
+                              ),
+                          menuChildren: [
+                            for (final tipo in AppConstants.tiposFavores)
+                              if (tipo != 'Apuntes' && tipo != 'Domicilio')
+                                MenuItemButton(
+                                  leadingIcon: tipo == feedState.filtroTipo
+                                      ? const Icon(Icons.check)
+                                      : null,
+                                  onPressed: () => ref
+                                      .read(favoresFeedProvider.notifier)
+                                      .cambiarFiltro(tipo),
+                                  child: Text(tipo),
+                                ),
+                          ],
                         ),
                       ],
                     ),
                   ),
+
+                  const SizedBox(height: 16),
+
+                  // 2. Banner de Estadísticas (Gradiente Azul a Dorado del Mockup)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 16,
+                        horizontal: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF111B43), Color(0xFF28365F)],
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.blue.withValues(alpha: 0.2),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Text(
+                                  '${miPerfil?.favoresPedidos ?? (resumen?['favoresPedidos'] as num?)?.toInt() ?? 0}',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Mis Favores',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            height: 35,
+                            width: 1,
+                            color: Colors.white30,
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                FittedBox(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        (miPerfil?.promedio ?? 0)
+                                            .toStringAsFixed(1),
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 24,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      SizedBox(width: 4),
+                                      Icon(
+                                        Icons.star,
+                                        color: Colors.amber,
+                                        size: 20,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Calificación',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            height: 35,
+                            width: 1,
+                            color: Colors.white30,
+                          ),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const PremiosScreen(),
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    '${miPerfil?.puntos ?? 0}',
+                                    style: const TextStyle(
+                                      color: AppTheme.accentColor,
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    'Puntos',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // 3. Encabezado "Favores Recientes"
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16.0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Favores Recientes',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF1E293B),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Desliza para actualizar',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
                 ],
               ),
             ),
-          ),
-
-          const SizedBox(height: 20),
-
-          // 3. Encabezado "Favores Recientes"
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16.0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Favores Recientes',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF1E293B),
-                    ),
-                  ),
-                ),
-                Text(
-                  'Ver todo',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: AppTheme.primaryColor,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 12),
-
-          // 4. Lista Paginada de Tarjetas de Favor (Mockup UI)
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: () async {
-                await ref.read(favoresFeedProvider.notifier).cargarInicial();
-              },
-              child: favoresVisibles.isEmpty && !feedState.isLoading
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 80),
-                      children: [
-                        if (seguimiento != null)
-                          _SeguimientoFavor(favor: seguimiento),
-                        if (feedState.fallo != null || feedState.error != null)
-                          FavorLoadError(
-                            failure:
-                                feedState.fallo ??
-                                const FavorLoadFailure(
-                                  FavorLoadFailureKind.desconocido,
-                                  'No pudimos cargar los favores. Intenta de nuevo.',
-                                ),
-                            onRetry: () => ref
-                                .read(favoresFeedProvider.notifier)
-                                .cargarInicial(),
-                          )
-                        else ...[
-                          const Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 64,
-                            color: Colors.grey,
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'No hay favores disponibles en esta categoría.',
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ],
-                    )
-                  : ListView.builder(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      controller: _scrollController,
-                      padding: const EdgeInsets.only(
-                        left: 16,
-                        right: 16,
-                        bottom: 80,
+            // 4. Lista Paginada de Tarjetas de Favor (Mockup UI)
+            if (favoresVisibles.isEmpty && !feedState.isLoading)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+                sliver: SliverList.list(
+                  children: [
+                    if (seguimiento != null)
+                      _SeguimientoFavor(favor: seguimiento),
+                    if (feedState.fallo != null || feedState.error != null)
+                      FavorLoadError(
+                        failure:
+                            feedState.fallo ??
+                            const FavorLoadFailure(
+                              FavorLoadFailureKind.desconocido,
+                              'No pudimos cargar los favores. Intenta de nuevo.',
+                            ),
+                        onRetry: () => ref
+                            .read(favoresFeedProvider.notifier)
+                            .cargarInicial(),
+                      )
+                    else ...[
+                      const Icon(
+                        Icons.chat_bubble_outline_rounded,
+                        size: 64,
+                        color: Colors.grey,
                       ),
-                      itemCount:
-                          favoresVisibles.length +
-                          (seguimiento == null ? 0 : 1) +
-                          (feedState.isLoading || feedState.error != null
-                              ? 1
-                              : 0),
-                      itemBuilder: (context, index) {
-                        if (seguimiento != null && index == 0) {
-                          return _SeguimientoFavor(favor: seguimiento);
-                        }
-                        final indiceFavor =
-                            index - (seguimiento == null ? 0 : 1);
-                        if (indiceFavor == favoresVisibles.length) {
-                          if (feedState.error != null) {
-                            return TextButton(
-                              onPressed: () => ref
-                                  .read(favoresFeedProvider.notifier)
-                                  .cargarMas(),
-                              child: const Text(
-                                'No se cargaron más favores. Reintentar',
-                              ),
-                            );
-                          }
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 16),
-                            child: Center(child: CircularProgressIndicator()),
-                          );
-                        }
+                      const SizedBox(height: 12),
+                      const Text(
+                        'No hay favores disponibles en esta categoría.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+                sliver: SliverList.builder(
+                  itemCount:
+                      favoresVisibles.length +
+                      (seguimiento == null ? 0 : 1) +
+                      (feedState.isLoading || feedState.error != null ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (seguimiento != null && index == 0) {
+                      return _SeguimientoFavor(favor: seguimiento);
+                    }
+                    final indiceFavor = index - (seguimiento == null ? 0 : 1);
+                    if (indiceFavor == favoresVisibles.length) {
+                      if (feedState.error != null) {
+                        return TextButton(
+                          onPressed: () => ref
+                              .read(favoresFeedProvider.notifier)
+                              .cargarMas(),
+                          child: const Text(
+                            'No se cargaron más favores. Reintentar',
+                          ),
+                        );
+                      }
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 16),
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    }
 
-                        final favor = favoresVisibles[indiceFavor];
-                        return _FavorCardMockup(favor: favor);
-                      },
-                    ),
-            ),
-          ),
-        ],
+                    final favor = favoresVisibles[indiceFavor];
+                    return _FavorCardMockup(favor: favor);
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
       // 5. Botón de Crear Favor CENTRADO ABAJO (Especificación explícita del documento)
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
@@ -486,6 +539,7 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
               borderRadius: BorderRadius.circular(30),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
+            minimumSize: const Size(0, 52),
           ),
         ),
       ),
@@ -509,9 +563,7 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
         decoration: BoxDecoration(
           color: isSelected ? AppTheme.primaryColor : Colors.white,
           borderRadius: BorderRadius.circular(25),
-          border: Border.all(
-            color: isSelected ? AppTheme.primaryColor : Colors.grey.shade300,
-          ),
+          boxShadow: isSelected ? null : AppTheme.sombraSuave,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -560,13 +612,6 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
               end: Alignment.bottomRight,
             ),
             borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: colors.first.withValues(alpha: 0.2),
-                blurRadius: 12,
-                offset: const Offset(0, 5),
-              ),
-            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,18 +772,7 @@ class _FavorCardMockup extends StatelessWidget {
                   color: Color(0xFFE2E8F0),
                 ),
                 child: hasImage
-                    ? CachedNetworkImage(
-                        imageUrl: favor.urlFotos.first,
-                        fit: BoxFit.cover,
-                        placeholder: (context, url) => Container(
-                          color: Colors.grey.shade200,
-                          child: const Center(
-                            child: CircularProgressIndicator(),
-                          ),
-                        ),
-                        errorWidget: (context, url, err) =>
-                            const Icon(Icons.broken_image),
-                      )
+                    ? AppImage(favor.urlFotos.first, fit: BoxFit.cover)
                     : Container(
                         color: AppTheme.primaryColor.withValues(alpha: 0.08),
                         child: const Icon(
@@ -826,10 +860,25 @@ class _FavorCardMockup extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const Icon(
-                      Icons.bookmark_border_rounded,
-                      color: Color(0xFF94A3B8),
-                    ),
+                    if (favor.urlFotos.length > 1)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.photo_library_outlined,
+                            size: 16,
+                            color: Color(0xFF94A3B8),
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            '${favor.urlFotos.length}',
+                            style: const TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -856,15 +905,17 @@ class _FavorCardMockup extends StatelessWidget {
                   ],
                 ),
 
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12.0),
-                  child: Divider(height: 1, color: Color(0xFFF1F5F9)),
-                ),
+                const SizedBox(height: 16),
 
                 // Fila Inferior: Avatar + Nombre + Tiempo + Botón Ver Favor
                 Row(
                   children: [
-                    FavorAvatar(foto: favor.fotoAutor, radius: 18),
+                    AvatarUsuario(
+                      uid: favor.idAutor,
+                      radius: 18,
+                      fotoRespaldo: favor.fotoAutor,
+                      nombreRespaldo: favor.nombreAutor,
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
@@ -903,7 +954,8 @@ class _FavorCardMockup extends StatelessWidget {
                         );
                       },
                       style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        side: BorderSide.none,
+                        backgroundColor: const Color(0xFFF1F5F9),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(20),
                         ),

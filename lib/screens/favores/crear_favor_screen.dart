@@ -1,14 +1,12 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../config/app_constants.dart';
 import '../../config/app_theme.dart';
 import '../../providers/favor_provider.dart';
 import '../../services/auth_service.dart';
 import '../../utils/favor_validators.dart';
+import '../../widgets/selector_imagen.dart';
 import '../widgets/campus_picker.dart';
 
 /// Pantalla Crear Favor ajustada 100% a la maqueta visual (image5.jpeg)
@@ -28,10 +26,21 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
 
   String _tipoSeleccionado = 'Objeto';
   String? _ubicacionSeleccionada;
-  final List<File> _imagenesSeleccionadas = [];
+  final List<ImagenSeleccionada> _imagenesSeleccionadas = [];
   bool _isLoading = false;
 
-  final ImagePicker _picker = ImagePicker();
+  static const Map<String, IconData> _iconosTipo = {
+    'Objeto': Icons.shopping_bag_outlined,
+    'Apuntes': Icons.description_outlined,
+    'Domicilio': Icons.home_outlined,
+    'Fotocopias / Impresiones': Icons.print_outlined,
+    'Comida / Cafetería': Icons.lunch_dining_outlined,
+    'Cuidar puesto / fila': Icons.groups_outlined,
+    'Préstamo de materiales': Icons.architecture_outlined,
+    'Explicación / Tutoría rápida': Icons.school_outlined,
+    'Transporte / Acompañamiento': Icons.directions_walk_outlined,
+    'Otro favor académico': Icons.more_horiz_rounded,
+  };
 
   @override
   void dispose() {
@@ -53,32 +62,9 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
       return;
     }
 
-    try {
-      final XFile? pickedFile = await _picker.pickImage(
-        source: ImageSource.gallery,
-      );
-
-      if (pickedFile != null) {
-        if (!mounted) return;
-        final error = FavorValidators.imagen(
-          ruta: pickedFile.path,
-          bytes: await pickedFile.length(),
-        );
-        if (!mounted) return;
-        if (error != null) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(error)));
-          return;
-        }
-        setState(() {
-          _imagenesSeleccionadas.add(File(pickedFile.path));
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error seleccionando imagen: $e')));
+    final imagen = await elegirImagen(context, titulo: 'Agregar foto al favor');
+    if (imagen != null && mounted) {
+      setState(() => _imagenesSeleccionadas.add(imagen));
     }
   }
 
@@ -135,7 +121,7 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
         descripcion: _descripcionController.text.trim(),
         ubicacion: _ubicacionSeleccionada!,
         pago: pago,
-        imagenesLocales: List.of(_imagenesSeleccionadas),
+        imagenes: List.of(_imagenesSeleccionadas),
       );
 
       if (mounted) {
@@ -206,25 +192,12 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  Expanded(
-                    child: _buildTipoCard(
-                      'Objeto',
-                      Icons.shopping_bag_outlined,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildTipoCard(
-                      'Apuntes',
-                      Icons.description_outlined,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildTipoCard('Domicilio', Icons.home_outlined),
-                  ),
+                  for (final tipo in _iconosTipo.entries)
+                    _buildTipoCard(tipo.key, tipo.value),
                 ],
               ),
               const SizedBox(height: 24),
@@ -258,13 +231,13 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                     horizontal: 16,
                     vertical: 14,
                   ),
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
-                  enabledBorder: OutlineInputBorder(
+                  enabledBorder: BordeCampo(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade200),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: FavorValidators.titulo,
@@ -282,13 +255,13 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                   filled: true,
                   fillColor: Colors.white,
                   contentPadding: const EdgeInsets.all(16),
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
-                  enabledBorder: OutlineInputBorder(
+                  enabledBorder: BordeCampo(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: Colors.grey.shade200),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: FavorValidators.descripcion,
@@ -308,7 +281,7 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                     ),
                   ),
                   Text(
-                    'Opcional',
+                    'Cámara · Galería · Biblioteca',
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
                   ),
                 ],
@@ -324,12 +297,14 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                             width: 90,
                             height: 90,
                             margin: const EdgeInsets.only(right: 12),
+                            clipBehavior: Clip.antiAlias,
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(16),
-                              image: DecorationImage(
-                                image: FileImage(_imagenesSeleccionadas[i]),
-                                fit: BoxFit.cover,
-                              ),
+                            ),
+                            child: VistaImagenSeleccionada(
+                              imagen: _imagenesSeleccionadas[i],
+                              width: 90,
+                              height: 90,
                             ),
                           ),
                           Positioned(
@@ -363,7 +338,7 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                           decoration: BoxDecoration(
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: Colors.grey.shade300),
+                            boxShadow: AppTheme.sombraSuave,
                           ),
                           child: const Icon(
                             Icons.add_a_photo_outlined,
@@ -378,11 +353,12 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
 
               // 4. Ubicación Institucional (Mockup image5.jpeg & RNF04 Puntos fijos)
               Container(
+                width: double.infinity,
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.grey.shade200),
+                  boxShadow: AppTheme.sombraSuave,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -418,9 +394,9 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
                   ),
                   filled: true,
                   fillColor: Colors.white,
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: FavorValidators.pago,
@@ -475,41 +451,39 @@ class _CrearFavorScreenState extends ConsumerState<CrearFavorScreen> {
 
   Widget _buildTipoCard(String label, IconData icon) {
     final isSelected = _tipoSeleccionado == label;
-
     return InkWell(
       onTap: () => setState(() => _tipoSeleccionado = label),
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        height: 100,
+      borderRadius: BorderRadius.circular(25),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           color: isSelected ? AppTheme.primaryColor : Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected ? AppTheme.primaryColor : Colors.grey.shade200,
-          ),
+          borderRadius: BorderRadius.circular(25),
           boxShadow: [
-            if (isSelected)
-              BoxShadow(
-                color: AppTheme.primaryColor.withValues(alpha: 0.2),
-                blurRadius: 8,
-                offset: const Offset(0, 4),
-              ),
+            BoxShadow(
+              color: isSelected
+                  ? AppTheme.primaryColor.withValues(alpha: 0.22)
+                  : Colors.black.withValues(alpha: 0.04),
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
           ],
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              color: isSelected ? Colors.white : const Color(0xFF475569),
-              size: 28,
+              size: 18,
+              color: isSelected ? AppTheme.accentColor : const Color(0xFF475569),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(width: 6),
             Text(
               label,
               style: TextStyle(
                 color: isSelected ? Colors.white : const Color(0xFF475569),
-                fontWeight: FontWeight.bold,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                 fontSize: 13,
               ),
             ),

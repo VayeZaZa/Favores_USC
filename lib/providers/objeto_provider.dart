@@ -20,5 +20,5 @@ final objetosStreamProvider = StreamProvider.autoDispose<List<ObjetoModel>>((
 final objetoDetalleProvider = StreamProvider.autoDispose
     .family<ObjetoModel?, String>((ref, id) {
       final service = ref.watch(objetoServiceProvider);
-      return Stream.fromFuture(service.obtenerObjetoPorId(id));
+      return service.observarObjeto(id);
     });
