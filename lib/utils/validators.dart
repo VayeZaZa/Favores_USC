@@ -2,19 +2,16 @@ import '../config/app_constants.dart';
 
 /// Validadores para formularios de FAVORES USC (RF01, RF03, RN01)
 class Validators {
-  /// Valida que el correo termine estrictamente en @usc.edu.co (RF01, RN01)
+  /// Valida el formato del correo. El registro está abierto a cualquier
+  /// dominio para que los compañeros se registren sin verificación.
   static String? validateEmail(String? value) {
     if (value == null || value.trim().isEmpty) {
-      return 'El correo institucional es obligatorio';
+      return 'El correo es obligatorio';
     }
     final trimmed = value.trim().toLowerCase();
-    if (!trimmed.endsWith(AppConstants.emailDomain)) {
-      return 'El correo debe ser institucional (${AppConstants.emailDomain})';
-    }
-    // Formato de email básico antes del dominio
-    final parts = trimmed.split('@');
-    if (parts[0].isEmpty || parts[0].contains(' ')) {
-      return 'Ingresa un usuario de correo válido';
+    final formato = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+    if (!formato.hasMatch(trimmed)) {
+      return 'Ingresa un correo válido (ej. nombre@correo.com)';
     }
     return null;
   }

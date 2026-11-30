@@ -5,7 +5,10 @@ class FavorModel {
   final String id;
   final String idAutor; // Referencia al usuario creador
   final String nombreAutor;
+  final String fotoAutor;
   final String? idAyudante; // Referencia al usuario que acepta el favor
+  final String nombreAyudante;
+  final String fotoAyudante;
   final String tipoServicio;
   final String titulo;
   final String descripcion;
@@ -16,13 +19,18 @@ class FavorModel {
   final DateTime fechaCreacion;
   final bool soloLectura;
   final bool yaAvisado24h; // RF16: notificación tras 24h sin aceptar
-  final bool calificacionHabilitada; // RF08, RF09: true cuando pasa a "Entregado"
+  // RF08, RF09: true cuando pasa a Entregado.
+  final bool calificacionHabilitada;
+  final List<String> calificadoPor;
 
   FavorModel({
     required this.id,
     required this.idAutor,
     this.nombreAutor = '',
+    this.fotoAutor = '',
     this.idAyudante,
+    this.nombreAyudante = '',
+    this.fotoAyudante = '',
     required this.tipoServicio,
     required this.titulo,
     required this.descripcion,
@@ -34,6 +42,7 @@ class FavorModel {
     this.soloLectura = false,
     this.yaAvisado24h = false,
     this.calificacionHabilitada = false,
+    this.calificadoPor = const [],
   });
 
   String get tipo => tipoServicio;
@@ -43,12 +52,40 @@ class FavorModel {
   bool get esEntregado => estado == 'Entregado';
   bool get esCancelado => estado == 'Cancelado';
 
+  bool puedeEliminar(String uid) =>
+      uid.isNotEmpty && idAutor == uid && (esPublicado || esCancelado);
+
+  bool puedeCancelarAceptacion(String uid) =>
+      uid.isNotEmpty && idAyudante == uid && esAceptado;
+
+  bool esParticipante(String usuarioId) =>
+      usuarioId.isNotEmpty && (usuarioId == idAutor || usuarioId == idAyudante);
+
+  bool puedeCalificar(String usuarioId) =>
+      esEntregado &&
+      calificacionHabilitada &&
+      esParticipante(usuarioId) &&
+      !calificadoPor.contains(usuarioId);
+
+  bool puedeAbrirChat(String usuarioId) =>
+      (esAceptado || esEntregado) &&
+      esParticipante(usuarioId) &&
+      idAutor.isNotEmpty &&
+      (idAyudante?.isNotEmpty ?? false);
+
+  String? otroParticipante(String usuarioId) => !esParticipante(usuarioId)
+      ? null
+      : usuarioId == idAutor
+      ? idAyudante
+      : idAutor;
+
   Map<String, dynamic> toMap() {
     return {
       'id': id,
       'idAutor': idAutor,
       'idAyudante': idAyudante,
       'nombreAutor': nombreAutor,
+      if (fotoAutor.isNotEmpty) 'fotoAutor': fotoAutor,
       'tipo': tipoServicio,
       'tipoServicio': tipoServicio,
       'titulo': titulo,
@@ -62,6 +99,7 @@ class FavorModel {
       'yaAvisado': yaAvisado24h,
       'yaAvisado24h': yaAvisado24h,
       'calificacionHabilitada': calificacionHabilitada,
+      'calificadoPor': calificadoPor,
     };
   }
 
@@ -79,10 +117,14 @@ class FavorModel {
       id: id,
       idAutor: idAutor,
       nombreAutor: map['nombreAutor'] as String? ?? '',
+      fotoAutor: map['fotoAutor'] as String? ?? '',
+      nombreAyudante: map['nombreAyudante'] as String? ?? '',
+      fotoAyudante: map['fotoAyudante'] as String? ?? '',
       idAyudante: map['idAyudante'] is DocumentReference
           ? (map['idAyudante'] as DocumentReference).id
-          : map['idAyudante'] as String?,
-      tipoServicio: map['tipoServicio'] as String? ?? map['tipo'] as String? ?? '',
+          : (map['idAyudante'] as String?)?.split('/').last,
+      tipoServicio:
+          map['tipoServicio'] as String? ?? map['tipo'] as String? ?? '',
       titulo: map['titulo'] as String? ?? '',
       descripcion: map['descripcion'] ?? '',
       ubicacion: map['ubicacion'] ?? '',
@@ -98,6 +140,7 @@ class FavorModel {
       yaAvisado24h:
           map['yaAvisado24h'] as bool? ?? map['yaAvisado'] as bool? ?? false,
       calificacionHabilitada: map['calificacionHabilitada'] ?? false,
+      calificadoPor: List<String>.from(map['calificadoPor'] ?? []),
     );
   }
 }

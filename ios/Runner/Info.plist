@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Selecciona fotos para tu perfil, favores y objetos en Favores USC.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Toma fotos de objetos perdidos o encontrados y de tus favores.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

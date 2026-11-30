@@ -1,28 +1,35 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../config/app_theme.dart';
 import '../../services/auth_service.dart';
 import '../../utils/validators.dart';
 import 'favores_brand.dart';
-import '../favores/favores_feed_screen.dart';
+import '../home/home_shell.dart';
 import 'register_screen.dart';
 
 /// Pantalla de Inicio de Sesión (RF02)
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.correoInicial});
+
+  /// Correo recién registrado para facilitar el primer inicio de sesión.
+  final String? correoInicial;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  static const _navy = Color(0xFF111B43);
+  // Tono azul noche tomado del fondo de la ilustración del búho.
+  static const _navy = Color(0xFF0D1534);
   static const _panelBlue = Color(0xFF28365F);
   static const _softBlue = Color(0xFFA9BDE9);
   static const _gold = Color(0xFFFFD981);
 
   final _formKey = GlobalKey<FormState>();
-  final _correoController = TextEditingController();
+  late final _correoController = TextEditingController(
+    text: widget.correoInicial ?? '',
+  );
   final _passwordController = TextEditingController();
   late final _authService = AuthService();
 
@@ -30,7 +37,6 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePassword = true;
   bool _rememberMe = false;
   String? _errorMessage;
-  bool _mostrarReenvioVerificacion = false;
 
   @override
   void dispose() {
@@ -45,7 +51,6 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
-      _mostrarReenvioVerificacion = false;
     });
 
     try {
@@ -62,81 +67,17 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
 
-      // Redirigir al Feed de Favores (RF03, RNF02)
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => const FavoresFeedScreen(),
-        ),
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(builder: (_) => const HomeShell()),
+        (_) => false,
       );
     } catch (e) {
       final errorStr = e.toString().replaceAll('Exception: ', '');
       setState(() {
         _errorMessage = errorStr;
-        _mostrarReenvioVerificacion = errorStr.contains('EMAIL_NOT_VERIFIED');
       });
     } finally {
       if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _handleReenviarVerificacion() async {
-    try {
-      await _authService.reenviarEnlaceVerificacion(
-        correo: _correoController.text,
-        password: _passwordController.text,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Solicitamos un nuevo enlace. Revisa también Spam y Promociones.',
-          ),
-          backgroundColor: AppTheme.successColor,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error al reenviar: $e'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-    }
-  }
-
-  Future<void> _handlePasswordRecovery() async {
-    final emailError = Validators.validateEmail(_correoController.text);
-    if (emailError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Escribe tu correo institucional primero. $emailError'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-      return;
-    }
-
-    try {
-      await _authService.enviarEnlaceRecuperacion(
-        correo: _correoController.text,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enviamos un enlace para restablecer tu contraseña.'),
-          backgroundColor: AppTheme.successColor,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('No pudimos enviar el enlace: $e'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
     }
   }
 
@@ -148,11 +89,16 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: _pantalla(context),
+      );
+
+  Widget _pantalla(BuildContext context) {
     return Scaffold(
       backgroundColor: _navy,
       bottomNavigationBar: _AuthFooter(
-        asset: 'assets/images/footer inicio.png',
         backgroundColor: _navy,
       ),
       body: SafeArea(
@@ -167,13 +113,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     decoration: BoxDecoration(
                       color: _navy,
                       borderRadius: BorderRadius.circular(30),
-                      border: Border.all(
-                        color: _softBlue.withValues(alpha: 0.18),
-                      ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.22),
-                          blurRadius: 28,
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 24,
                           offset: const Offset(0, 14),
                         ),
                       ],
@@ -214,11 +157,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 if (_errorMessage != null) ...[
-                                  _LoginError(
-                                    message: _errorMessage!,
-                                    showResend: _mostrarReenvioVerificacion,
-                                    onResend: _handleReenviarVerificacion,
-                                  ),
+                                  _LoginError(message: _errorMessage!),
                                   const SizedBox(height: 10),
                                 ],
                                 Theme(
@@ -242,23 +181,19 @@ class _LoginScreenState extends State<LoginScreen> {
                                           ),
                                           prefixIconColor: Colors.white,
                                           suffixIconColor: Colors.white,
-                                          border: OutlineInputBorder(
+                                          border: BordeCampo(
                                             borderRadius: BorderRadius.all(
                                               Radius.circular(22),
                                             ),
-                                            borderSide: BorderSide(
-                                              color: Color(0xFF47577F),
-                                            ),
+                                            borderSide: BorderSide.none,
                                           ),
-                                          enabledBorder: OutlineInputBorder(
+                                          enabledBorder: BordeCampo(
                                             borderRadius: BorderRadius.all(
                                               Radius.circular(22),
                                             ),
-                                            borderSide: BorderSide(
-                                              color: Color(0xFF47577F),
-                                            ),
+                                            borderSide: BorderSide.none,
                                           ),
-                                          focusedBorder: OutlineInputBorder(
+                                          focusedBorder: BordeCampo(
                                             borderRadius: BorderRadius.all(
                                               Radius.circular(22),
                                             ),
@@ -267,7 +202,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                               width: 1.4,
                                             ),
                                           ),
-                                          errorBorder: OutlineInputBorder(
+                                          errorBorder: BordeCampo(
                                             borderRadius: BorderRadius.all(
                                               Radius.circular(22),
                                             ),
@@ -276,7 +211,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                             ),
                                           ),
                                           focusedErrorBorder:
-                                              OutlineInputBorder(
+                                              BordeCampo(
                                                 borderRadius: BorderRadius.all(
                                                   Radius.circular(22),
                                                 ),
@@ -299,7 +234,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                           fontSize: 13,
                                         ),
                                         decoration: const InputDecoration(
-                                          hintText: 'Correo institucional',
+                                          hintText: 'Correo electrónico',
                                           prefixIcon: Icon(
                                             Icons.mail_outline_rounded,
                                           ),
@@ -365,29 +300,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                         fontSize: 11,
                                       ),
                                     ),
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: TextButton(
-                                          onPressed: _handlePasswordRecovery,
-                                          style: TextButton.styleFrom(
-                                            foregroundColor: Colors.white,
-                                            padding: EdgeInsets.zero,
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
-                                            textStyle: const TextStyle(
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                          child: const Text(
-                                            '¿Olvidaste tu contraseña?',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 9),
@@ -431,9 +343,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 Row(
                                   children: [
                                     Expanded(
-                                      child: Divider(
-                                        color: _softBlue.withValues(alpha: 0.3),
-                                      ),
+                                      child: const SizedBox.shrink(),
                                     ),
                                     const Padding(
                                       padding: EdgeInsets.symmetric(
@@ -448,9 +358,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ),
                                     ),
                                     Expanded(
-                                      child: Divider(
-                                        color: _softBlue.withValues(alpha: 0.3),
-                                      ),
+                                      child: const SizedBox.shrink(),
                                     ),
                                   ],
                                 ),
@@ -461,9 +369,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                     onPressed: _openRegister,
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: _softBlue,
-                                      side: const BorderSide(
-                                        color: Color(0xFF7188B7),
-                                      ),
+                                      side: BorderSide.none,
+                                      backgroundColor: Colors.white
+                                          .withValues(alpha: 0.08),
                                       shape: const StadiumBorder(),
                                       textStyle: const TextStyle(
                                         fontSize: 13,
@@ -516,9 +424,8 @@ class _LoginHero extends StatelessWidget {
 }
 
 class _AuthFooter extends StatelessWidget {
-  const _AuthFooter({required this.asset, required this.backgroundColor});
+  const _AuthFooter({required this.backgroundColor});
 
-  final String asset;
   final Color backgroundColor;
 
   @override
@@ -530,11 +437,6 @@ class _AuthFooter extends StatelessWidget {
         child: SizedBox(
           height: 112,
           width: double.infinity,
-          child: Image.asset(
-            asset,
-            fit: BoxFit.cover,
-            alignment: Alignment.bottomCenter,
-          ),
         ),
       ),
     );
@@ -542,15 +444,9 @@ class _AuthFooter extends StatelessWidget {
 }
 
 class _LoginError extends StatelessWidget {
-  const _LoginError({
-    required this.message,
-    required this.showResend,
-    required this.onResend,
-  });
+  const _LoginError({required this.message});
 
   final String message;
-  final bool showResend;
-  final VoidCallback onResend;
 
   @override
   Widget build(BuildContext context) {
@@ -560,26 +456,10 @@ class _LoginError extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppTheme.errorColor.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.errorColor.withValues(alpha: 0.45)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            message,
-            style: const TextStyle(color: Color(0xFFFFC3C9), fontSize: 12),
-          ),
-          if (showResend)
-            TextButton.icon(
-              onPressed: onResend,
-              icon: const Icon(Icons.send_rounded, size: 15),
-              label: const Text('Reenviar verificación'),
-              style: TextButton.styleFrom(
-                foregroundColor: _LoginScreenState._gold,
-                padding: EdgeInsets.zero,
-              ),
-            ),
-        ],
+      child: Text(
+        message,
+        style: const TextStyle(color: Color(0xFFFFC3C9), fontSize: 12),
       ),
     );
   }

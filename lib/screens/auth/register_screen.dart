@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../config/app_constants.dart';
 import '../../config/app_theme.dart';
 import '../../services/auth_service.dart';
 import '../../utils/validators.dart';
 import 'favores_brand.dart';
+import 'login_screen.dart';
 
 /// Pantalla de Registro Institucional (RF01, RN01)
 class RegisterScreen extends StatefulWidget {
@@ -15,10 +17,9 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  static const _navy = Color(0xFF344B73);
-  static const _blue = Color(0xFF7D96BE);
+  static const _navy = Color(0xFF0D1534);
+  static const _blue = Color(0xFF28365F);
   static const _mutedBlue = Color(0xFF7A8BA9);
-  static const _borderBlue = Color(0xFFDEE5F0);
 
   final _formKey = GlobalKey<FormState>();
   final _nombreController = TextEditingController();
@@ -73,31 +74,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
       );
 
       if (!mounted) return;
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(
-            Icons.mark_email_read_rounded,
-            color: AppTheme.successColor,
-            size: 48,
-          ),
-          title: const Text('¡Registro Exitoso!'),
-          content: Text(
-            'Solicitamos un enlace de verificación para ${_correoController.text.trim()}.\n\n'
-            'Revisa Recibidos, Spam y Promociones. Si no llega, intenta iniciar sesión '
-            'con tu contraseña y usa “Reenviar verificación”.',
-            style: const TextStyle(fontSize: 14),
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-              child: const Text('Ir al Login'),
-            ),
-          ],
+      final correo = _correoController.text.trim().toLowerCase();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('¡Cuenta creada! Ahora inicia sesión con tu correo y contraseña.'),
+          backgroundColor: AppTheme.successColor,
+        ),
+      );
+      // Registro -> Login: se abre el inicio de sesión con el correo listo.
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => LoginScreen(correoInicial: correo),
         ),
       );
     } catch (e) {
@@ -110,9 +97,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.dark,
+        child: _pantalla(context),
+      );
+
+  Widget _pantalla(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFFF8F7),
+      backgroundColor: AppTheme.surfaceColor,
       bottomNavigationBar: const _RegisterFooter(),
       body: SafeArea(
         bottom: false,
@@ -141,8 +134,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           const Spacer(),
                           const FavoresBrand(
                             foregroundColor: _navy,
-                            accentColor: _blue,
-                            surfaceColor: Color(0xFFEAF0FA),
+                            accentColor: AppTheme.accentColor,
+                            surfaceColor: Color(0xFFFFF2CC),
                           ),
                         ],
                       ),
@@ -166,7 +159,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 ),
                                 SizedBox(height: 5),
                                 Text(
-                                  'Únete a la comunidad USC y aprovecha todos los beneficios.',
+                                  'Únete a la comunidad USC y conecta con otros estudiantes.',
                                   style: TextStyle(
                                     color: _mutedBlue,
                                     fontSize: 11,
@@ -182,7 +175,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             child: Container(
                               width: 116,
                               height: 142,
-                              color: const Color(0xFFFFF1F1),
+                              color: const Color(0xFFFFF2CC),
                               child: Image.asset(
                                 'assets/images/icon para registro.png',
                                 fit: BoxFit.contain,
@@ -198,7 +191,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           data: Theme.of(context).copyWith(
                             inputDecorationTheme: InputDecorationTheme(
                               filled: true,
-                              fillColor: Color(0xFFFDFEFF),
+                              fillColor: Color(0xFFF1F4FA),
                               isDense: true,
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 13,
@@ -214,32 +207,28 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                               prefixIconColor: _blue,
                               suffixIconColor: _blue,
-                              border: OutlineInputBorder(
+                              border: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
-                                borderSide: const BorderSide(
-                                  color: _borderBlue,
-                                ),
+                                borderSide: BorderSide.none,
                               ),
-                              enabledBorder: OutlineInputBorder(
+                              enabledBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
-                                borderSide: const BorderSide(
-                                  color: _borderBlue,
-                                ),
+                                borderSide: BorderSide.none,
                               ),
-                              focusedBorder: OutlineInputBorder(
+                              focusedBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: _blue,
                                   width: 1.4,
                                 ),
                               ),
-                              errorBorder: OutlineInputBorder(
+                              errorBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: AppTheme.errorColor,
                                 ),
                               ),
-                              focusedErrorBorder: OutlineInputBorder(
+                              focusedErrorBorder: BordeCampo(
                                 borderRadius: BorderRadius.circular(18),
                                 borderSide: const BorderSide(
                                   color: AppTheme.errorColor,
@@ -261,7 +250,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                               const SizedBox(height: 2),
                               const Text(
-                                'Regístrate con tu correo @usc.edu.co',
+                                'Crea tu cuenta con cualquier correo',
                                 style: TextStyle(
                                   color: _mutedBlue,
                                   fontSize: 11,
@@ -276,11 +265,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       alpha: 0.08,
                                     ),
                                     borderRadius: BorderRadius.circular(13),
-                                    border: Border.all(
-                                      color: AppTheme.errorColor.withValues(
-                                        alpha: 0.3,
-                                      ),
-                                    ),
                                   ),
                                   child: Text(
                                     _errorMessage!,
@@ -293,30 +277,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 const SizedBox(height: 9),
                               ],
                               TextFormField(
-                                controller: _nombreController,
-                                textCapitalization: TextCapitalization.words,
-                                validator: (value) =>
-                                    Validators.validateRequired(
-                                      value,
-                                      'El nombre',
-                                    ),
+                                controller: _correoController,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [AutofillHints.email],
+                                validator: Validators.validateEmail,
                                 decoration: const InputDecoration(
-                                  labelText: 'Nombre completo',
+                                  labelText: 'Correo electrónico',
+                                  hintText: 'tu.correo@gmail.com',
+                                  helperText: 'Puede ser personal o institucional',
+                                  helperMaxLines: 1,
                                   prefixIcon: Icon(
-                                    Icons.person_outline_rounded,
+                                    Icons.mail_outline_rounded,
                                     size: 19,
                                   ),
                                 ),
                               ),
                               const SizedBox(height: 9),
                               TextFormField(
-                                controller: _correoController,
-                                keyboardType: TextInputType.emailAddress,
-                                validator: Validators.validateEmail,
+                                controller: _nombreController,
+                                textCapitalization: TextCapitalization.words,
+                                textInputAction: TextInputAction.next,
+                                autofillHints: const [AutofillHints.name],
+                                validator: (value) => (value ?? '').contains('@')
+                                    ? 'Escribe tu nombre aquí. El correo va arriba.'
+                                    : Validators.validateRequired(value, 'El nombre'),
                                 decoration: const InputDecoration(
-                                  labelText: 'Correo institucional',
+                                  labelText: 'Nombre completo',
+                                  hintText: '¿Cómo te llamas?',
+                                  helperText: 'Así te verá la comunidad',
+                                  helperMaxLines: 1,
                                   prefixIcon: Icon(
-                                    Icons.mail_outline_rounded,
+                                    Icons.person_outline_rounded,
                                     size: 19,
                                   ),
                                 ),
@@ -347,6 +338,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                           _obscurePassword = !_obscurePassword,
                                     ),
                                   ),
+                                ),
+                              ),
+                              const SizedBox(height: 9),
+                              TextFormField(
+                                obscureText: _obscurePassword,
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                textInputAction: TextInputAction.next,
+                                validator: (value) =>
+                                    value == null || value.isEmpty
+                                        ? 'Vuelve a escribir tu contraseña.'
+                                        : value != _passwordController.text
+                                            ? 'Las contraseñas deben coincidir.'
+                                            : null,
+                                decoration: const InputDecoration(
+                                  labelText: 'Confirmar contraseña',
+                                  prefixIcon: Icon(Icons.lock_outline_rounded, size: 19),
                                 ),
                               ),
                               const SizedBox(height: 9),
@@ -427,8 +435,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       ? null
                                       : _handleRegister,
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: _blue,
-                                    foregroundColor: Colors.white,
+                                    backgroundColor: AppTheme.accentColor,
+                                    foregroundColor: _navy,
                                     shape: const StadiumBorder(),
                                     textStyle: const TextStyle(
                                       fontWeight: FontWeight.w700,
@@ -491,18 +499,10 @@ class _RegisterFooter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ColoredBox(
-      color: const Color(0xFFFFF8F7),
+      color: AppTheme.surfaceColor,
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 112,
-          width: double.infinity,
-          child: Image.asset(
-            'assets/images/footer registro.png',
-            fit: BoxFit.cover,
-            alignment: Alignment.bottomCenter,
-          ),
-        ),
+        child: const SizedBox(height: 12),
       ),
     );
   }

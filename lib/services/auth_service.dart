@@ -1,25 +1,27 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../config/app_constants.dart';
 import '../models/usuario_model.dart';
 import '../utils/validators.dart';
 
-/// Servicio de Autenticación de FAVORES USC (RF01, RF02, RN01, RN07)
+/// Autenticación de FAVORES USC (RF01, RF02, RN07).
+/// El registro está abierto (sin verificación de correo) para que los
+/// compañeros puedan crear su cuenta y entrar de inmediato.
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   CollectionReference<Map<String, dynamic>> get _usuariosRef =>
       _firestore.collection('usuarios');
-
-  /// Bandera de desarrollo: cambiar a false en producción para exigir correo verificado (RF01, RF02)
-  static const bool bypassEmailVerificationDev = true;
+  CollectionReference<Map<String, dynamic>> get _intentosRef =>
+      _firestore.collection('intentosLogin');
 
   User? get currentUser => _auth.currentUser;
   Stream<User?> get authStateChanges => _auth.authStateChanges();
 
-  /// RF01: Registro de usuario institucional (Guarda exclusivamente en 'usuarios')
+  /// RF01: crea la cuenta y el perfil. Al terminar se cierra la sesión para
+  /// que el usuario pase al inicio de sesión con su nueva cuenta.
   Future<void> registrarUsuario({
     required String nombre,
     required String correo,
@@ -28,185 +30,173 @@ class AuthService {
     required int semestre,
     required String telefono,
   }) async {
-    // 1. Doble validación del dominio @usc.edu.co (RN01)
     final emailError = Validators.validateEmail(correo);
-    if (emailError != null) {
-      throw Exception(emailError);
-    }
+    if (emailError != null) throw Exception(emailError);
+    final email = correo.trim().toLowerCase();
 
-    // 2. Crear cuenta en Firebase Authentication
-    final userCredential = await _auth.createUserWithEmailAndPassword(
-      email: correo.trim().toLowerCase(),
-      password: password,
-    );
-
-    final user = userCredential.user;
-    if (user == null) {
-      throw Exception('No se pudo crear la cuenta de usuario');
-    }
-
-    // 3. Enviar enlace de verificación al correo institucional (RF01)
+    UserCredential credencial;
     try {
-      await user.sendEmailVerification();
-    } catch (e) {
-      // Ignorar error de envío en dev si no llega a tiempo
+      credencial = await _auth.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw Exception(_mensajeAuth(e));
     }
+    final user = credencial.user;
+    if (user == null) throw Exception('No se pudo crear la cuenta.');
 
-    // 4. Guardar datos de perfil en Firestore en la colección 'usuarios' (igual que David)
-    final nuevoUsuario = UsuarioModel(
+    try {
+      await user.updateDisplayName(nombre.trim());
+    } catch (_) {}
+
+    final nuevo = UsuarioModel(
       uid: user.uid,
       nombre: nombre.trim(),
-      correo: correo.trim().toLowerCase(),
+      correo: email,
       programa: programa,
       semestre: semestre,
       telefono: telefono.trim(),
-      verificado: bypassEmailVerificationDev,
-      intentosFallidos: 0,
-      promedio: 5.0,
-      favoresCompletados: 0,
-      favoresDevueltos: 0,
-      favoresPedidos: 0,
-      objetosDevueltos: 0,
-      insignias: ['novato_solidario'],
+      verificado: true,
+      insignias: const ['novato_solidario'],
     );
-
-    await _usuariosRef.doc(user.uid).set(nuevoUsuario.toMap());
+    try {
+      await _usuariosRef.doc(user.uid).set(nuevo.toMap());
+    } finally {
+      await _auth.signOut();
+    }
   }
 
-  /// RF02: Inicio de sesión con correo y contraseña
+  /// RF02: inicio de sesión con correo y contraseña + bloqueo temporal.
   Future<UsuarioModel> iniciarSesion({
     required String correo,
     required String password,
   }) async {
-    final emailClean = correo.trim().toLowerCase();
+    final email = correo.trim().toLowerCase();
+    final emailError = Validators.validateEmail(email);
+    if (emailError != null) throw Exception(emailError);
 
-    // 1. Validar dominio institucional en login (RN01)
-    final emailError = Validators.validateEmail(emailClean);
-    if (emailError != null) {
-      throw Exception(emailError);
-    }
+    final intentoRef = _intentosRef.doc(email);
+    await _verificarBloqueo(intentoRef);
 
+    UserCredential credencial;
     try {
-      // 2. AUTENTICAR PRIMERO en Firebase Auth para tener permisos de lectura en Firestore
-      final userCredential = await _auth.signInWithEmailAndPassword(
-        email: emailClean,
+      credencial = await _auth.signInWithEmailAndPassword(
+        email: email,
         password: password,
       );
-
-      final user = userCredential.user!;
-
-      // 3. Consultar perfil en Firestore únicamente en la colección 'usuarios'
-      final profileSnapshot = await _usuariosRef.doc(user.uid).get();
-
-      if (!profileSnapshot.exists || profileSnapshot.data() == null) {
-        throw Exception('Perfil no encontrado en la base de datos de Firestore.');
-      }
-
-      var usuarioActual = UsuarioModel.fromMap(profileSnapshot.data()!, user.uid);
-
-      // 4. Validar si la cuenta está bloqueada temporalmente por intentos fallidos (RF02)
-      if (usuarioActual.estaBloqueado) {
-        await _auth.signOut();
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'wrong-password' ||
+          e.code == 'invalid-credential' ||
+          e.code == 'user-not-found' ||
+          e.code == 'invalid-login-credentials') {
+        final restantes = await _registrarFallo(intentoRef);
+        if (restantes <= 0) {
+          throw Exception(
+            'Demasiados intentos fallidos. Tu acceso quedó bloqueado '
+            '${AppConstants.minutosBloqueo} minutos.',
+          );
+        }
         throw Exception(
-          'Cuenta bloqueada por múltiples intentos fallidos. '
-          'Intenta nuevamente en ${usuarioActual.minutosRestantesBloqueo} minuto(s).',
+          'Correo o contraseña incorrectos. Te quedan $restantes intento(s).',
         );
       }
+      throw Exception(_mensajeAuth(e));
+    }
 
-      // 5. Comprobar estado de verificación (o omitir si estamos en modo desarrollo)
-      await user.reload();
-      final esVerificado = bypassEmailVerificationDev
-          ? true
-          : (_auth.currentUser?.emailVerified ?? false);
+    final user = credencial.user!;
+    // Inicio exitoso: intentosFallidos vuelve a 0.
+    try {
+      await intentoRef.delete();
+    } catch (_) {}
 
-      // Si es verificado (o modo dev), actualizar Firestore si estaba en false
-      if (esVerificado && !usuarioActual.verificado) {
-        await _usuariosRef.doc(user.uid).update({'verificado': true});
-        usuarioActual = usuarioActual.copyWith(verificado: true);
-      }
-
-      // RF02: Si verificado es falso y no está en modo dev, negar acceso
-      if (!esVerificado) {
-        await _auth.signOut();
-        throw Exception(
-          'EMAIL_NOT_VERIFIED: Tu cuenta aún no ha sido verificada. '
-          'Por favor abre el enlace que enviamos a tu correo institucional.',
-        );
-      }
-
-      // 6. Inicio exitoso: reiniciar intentosFallidos a 0 y limpiar bloqueo (RF02)
-      final datosActualizar = <String, dynamic>{
+    final snap = await _usuariosRef.doc(user.uid).get();
+    UsuarioModel usuario;
+    if (!snap.exists || snap.data() == null) {
+      // Perfil incompleto (registro interrumpido): se crea uno básico.
+      usuario = UsuarioModel(
+        uid: user.uid,
+        nombre: user.displayName ?? email.split('@').first,
+        correo: email,
+        programa: 'Sin programa',
+        semestre: 1,
+        telefono: '',
+      );
+      await _usuariosRef.doc(user.uid).set(usuario.toMap());
+    } else {
+      usuario = UsuarioModel.fromMap(snap.data()!, user.uid);
+      await _usuariosRef.doc(user.uid).update({
         'intentosFallidos': 0,
         'bloqueadoHasta': null,
-      };
-
-      // Si no tiene la insignia 'novato_solidario', asignarla y actualizarla en Firestore
-      if (usuarioActual.insignias.isEmpty ||
-          !usuarioActual.insignias.contains('novato_solidario')) {
-        final nuevasInsignias = List<String>.from(usuarioActual.insignias);
-        if (!nuevasInsignias.contains('novato_solidario')) {
-          nuevasInsignias.add('novato_solidario');
-        }
-        datosActualizar['insignias'] = nuevasInsignias;
-        usuarioActual = usuarioActual.copyWith(insignias: nuevasInsignias);
-      }
-
-      await _usuariosRef.doc(user.uid).update(datosActualizar);
-
-      return usuarioActual.copyWith(intentosFallidos: 0, bloqueadoHasta: null);
-    } on FirebaseAuthException catch (e) {
-      if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        throw Exception('Contraseña o correo institucional incorrectos.');
-      }
-
-      if (e.code == 'user-not-found') {
-        throw Exception('No existe una cuenta registrada con este correo institucional.');
-      }
-
-      throw Exception(e.message ?? 'Error al iniciar sesión');
+        'verificado': true,
+        // Asegura que perfiles antiguos aparezcan en el ranking.
+        'puntos': FieldValue.increment(0),
+      });
     }
+    return usuario;
   }
 
-  /// Reenviar enlace de verificación de correo (RF02)
-  Future<void> reenviarEnlaceVerificacion({
-    required String correo,
-    required String password,
-  }) async {
+  Future<void> _verificarBloqueo(DocumentReference<Map<String, dynamic>> ref) async {
     try {
-      final userCredential = await _auth.signInWithEmailAndPassword(
-        email: correo.trim().toLowerCase(),
-        password: password,
-      );
-      final user = userCredential.user;
-      if (user == null) {
-        throw Exception('No se pudo recuperar la cuenta de usuario');
-      }
-
-      await user.reload();
-      final refreshedUser = _auth.currentUser;
-      if (refreshedUser == null) {
-        throw Exception('No se pudo recuperar la cuenta de usuario');
-      }
-      if (refreshedUser.emailVerified) {
+      final snap = await ref.get();
+      final hasta = snap.data()?['bloqueadoHasta'];
+      if (hasta is Timestamp && hasta.toDate().isAfter(DateTime.now())) {
+        final min = hasta.toDate().difference(DateTime.now()).inMinutes + 1;
         throw Exception(
-          'Este correo ya aparece verificado. Intenta iniciar sesión.',
+          'Cuenta bloqueada por múltiples intentos fallidos. '
+          'Intenta de nuevo en $min minuto(s).',
         );
       }
-
-      await refreshedUser.sendEmailVerification();
-    } finally {
-      if (_auth.currentUser != null) {
-        await _auth.signOut();
-      }
+    } on FirebaseException catch (_) {
+      // Si no se puede consultar, se continúa con el inicio normal.
     }
   }
 
-  /// Enviar enlace para restablecer la contraseña.
-  Future<void> enviarEnlaceRecuperacion({required String correo}) async {
-    await _auth.sendPasswordResetEmail(email: correo.trim().toLowerCase());
+  /// Suma un intento fallido y devuelve los intentos restantes.
+  Future<int> _registrarFallo(DocumentReference<Map<String, dynamic>> ref) async {
+    try {
+      return await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(ref);
+        final actuales = (snap.data()?['intentosFallidos'] as num?)?.toInt() ?? 0;
+        final nuevos = actuales + 1;
+        if (nuevos >= AppConstants.maxIntentosFallidos) {
+          tx.set(ref, {
+            'intentosFallidos': 0,
+            'bloqueadoHasta': Timestamp.fromDate(
+              DateTime.now().add(
+                const Duration(minutes: AppConstants.minutosBloqueo),
+              ),
+            ),
+          });
+          return 0;
+        }
+        tx.set(ref, {'intentosFallidos': nuevos, 'bloqueadoHasta': null});
+        return AppConstants.maxIntentosFallidos - nuevos;
+      });
+    } catch (_) {
+      return AppConstants.maxIntentosFallidos;
+    }
   }
 
-  /// Cerrar sesión
+  String _mensajeAuth(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'email-already-in-use':
+        return 'Ya existe una cuenta con este correo. Inicia sesión.';
+      case 'weak-password':
+        return 'La contraseña es muy débil (mínimo 6 caracteres).';
+      case 'invalid-email':
+        return 'El correo no es válido.';
+      case 'network-request-failed':
+        return 'Sin conexión a internet. Revisa tu red e intenta de nuevo.';
+      case 'too-many-requests':
+        return 'Demasiados intentos. Espera unos minutos.';
+      case 'user-disabled':
+        return 'Esta cuenta fue deshabilitada.';
+      default:
+        return e.message ?? 'Ocurrió un error con la cuenta.';
+    }
+  }
+
   Future<void> cerrarSesion() async {
     await _auth.signOut();
   }

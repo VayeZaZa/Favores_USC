@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'firebase_options.dart';
+import 'config/app_constants.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -10,7 +11,7 @@ void main() async {
   );
 
   final db = FirebaseFirestore.instance;
-  print('Inicializando colecciones base en Firestore...');
+  debugPrint('Inicializando colecciones base en Firestore...');
 
   // 1. usuarios
   await db.collection('usuarios').doc('ejemplo_usuario').set({
@@ -21,14 +22,14 @@ void main() async {
     'semestre': 6,
     'verificado': true,
     'intentosFallidos': 0,
-    'promedio': 5.0,
+    'promedio': 0.0,
     'favoresCompletados': 0,
     'favoresPedidos': 0,
     'objetosDevueltos': 0,
     'insignias': ['novato_solidario'],
     'created_time': FieldValue.serverTimestamp(),
   });
-  print('Coleccion usuarios creada.');
+  debugPrint('Coleccion usuarios creada.');
 
   // 2. favores
   await db.collection('favores').doc('ejemplo_favor').set({
@@ -46,7 +47,7 @@ void main() async {
     'yaAvisado24h': false,
     'calificacionHabilitada': false,
   });
-  print('Coleccion favores creada.');
+  debugPrint('Coleccion favores creada.');
 
   // 3. objetos
   await db.collection('objetos').doc('ejemplo_objeto').set({
@@ -54,14 +55,14 @@ void main() async {
     'etiquetaColor': 'rojo',
     'titulo': 'Calculadora Casio fx-570',
     'descripcion': 'Dejada en una banca cerca a la cafetería',
-    'lugarCampus': 'Bloque 6 - Cafetería Central / Plazoleta',
+    'lugarCampus': AppConstants.laboratorioMatematicas,
     'urlFoto': '',
     'idDueno': 'ejemplo_usuario',
     'nombreDueno': 'Valeria Yance',
     'estadoActual': 'Publicado',
     'fechaReporte': FieldValue.serverTimestamp(),
   });
-  print('Coleccion objetos creada.');
+  debugPrint('Coleccion objetos creada.');
 
   // 4. chats
   final chatRef = db.collection('chats').doc('ejemplo_chat');
@@ -81,7 +82,7 @@ void main() async {
     'fechaHora': FieldValue.serverTimestamp(),
     'idEmisor': db.collection('usuarios').doc('ejemplo_usuario'),
   });
-  print('Coleccion chats y mensajes creada.');
+  debugPrint('Coleccion chats y mensajes creada.');
 
-  print('¡TODAS LAS COLECCIONES RESTAURADAS CON ÉXITO!');
+  debugPrint('¡TODAS LAS COLECCIONES RESTAURADAS CON ÉXITO!');
 }

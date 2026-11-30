@@ -1,16 +1,16 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
-import '../../config/app_constants.dart';
+
 import '../../config/app_theme.dart';
+import '../../providers/chat_provider.dart';
 import '../../providers/objeto_provider.dart';
+import '../../widgets/selector_imagen.dart';
 import '../../services/auth_service.dart';
+import '../widgets/campus_picker.dart';
 
 /// Pantalla para Publicar Objeto Perdido o Encontrado (RF10)
 /// - Obligatoriedad de foto para "Encontrado"
 /// - Foto opcional para "Perdido"
-/// - Etiquetado por colores
 /// - Compresión previa y subida a Cloudinary
 class ReportarObjetoScreen extends ConsumerStatefulWidget {
   const ReportarObjetoScreen({super.key});
@@ -24,53 +24,41 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
   final _formKey = GlobalKey<FormState>();
   final _tituloController = TextEditingController();
   final _descripcionController = TextEditingController();
+  final _ubicacionActualController = TextEditingController();
 
   String _tipoSeleccionado = 'perdido'; // 'perdido' | 'encontrado'
-  String _colorSeleccionado = 'rojo';
+  String _dondeQuedo = 'Lo tengo conmigo';
   String? _lugarSeleccionado;
-  File? _imagenArchivo;
+  ImagenSeleccionada? _imagenArchivo;
   bool _isLoading = false;
+  bool _eligiendoFoto = false;
 
-  final ImagePicker _picker = ImagePicker();
-
-  final List<Map<String, dynamic>> _coloresDisponibles = [
-    {'nombre': 'rojo', 'color': const Color(0xFFEF4444), 'label': 'Rojo'},
-    {'nombre': 'azul', 'color': const Color(0xFF3B82F6), 'label': 'Azul'},
-    {'nombre': 'verde', 'color': const Color(0xFF10B981), 'label': 'Verde'},
-    {'nombre': 'amarillo', 'color': const Color(0xFFF59E0B), 'label': 'Amarillo'},
-    {'nombre': 'morado', 'color': const Color(0xFF8B5CF6), 'label': 'Morado'},
-    {'nombre': 'negro', 'color': const Color(0xFF1E293B), 'label': 'Negro'},
-  ];
 
   @override
   void dispose() {
     _tituloController.dispose();
     _descripcionController.dispose();
+    _ubicacionActualController.dispose();
     super.dispose();
   }
 
-  Future<void> _seleccionarFoto(ImageSource source) async {
-    try {
-      final picked = await _picker.pickImage(
-        source: source,
-        imageQuality: 85,
-      );
-      if (picked != null) {
-        setState(() {
-          _imagenArchivo = File(picked.path);
-        });
-      }
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error seleccionando imagen: $e'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-    }
+  Future<void> _seleccionarFoto() async {
+    if (_isLoading || _eligiendoFoto) return;
+    setState(() => _eligiendoFoto = true);
+    final imagen = await elegirImagen(
+      context,
+      titulo: 'Foto del objeto',
+      categoriaInicial: 'Objetos',
+    );
+    if (!mounted) return;
+    setState(() {
+      if (imagen != null) _imagenArchivo = imagen;
+      _eligiendoFoto = false;
+    });
   }
 
   Future<void> _publicarObjeto() async {
+    if (_isLoading || _eligiendoFoto) return;
     if (!_formKey.currentState!.validate()) return;
 
     if (_lugarSeleccionado == null || _lugarSeleccionado!.isEmpty) {
@@ -84,12 +72,11 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
     }
 
     // Validación RF10: Foto obligatoria para objetos "encontrados"
-    if (_tipoSeleccionado == 'encontrado' && _imagenArchivo == null) {
+    final esEncontrado = _tipoSeleccionado == 'encontrado';
+    if (esEncontrado && _imagenArchivo == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            '⚠️ Para reportar un objeto ENCONTRADO la fotografía es obligatoria (RF10).',
-          ),
+          content: Text('Agrega una foto del objeto que encontraste.'),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -111,9 +98,8 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
 
     try {
       final objetoService = ref.read(objetoServiceProvider);
-      final nombreDueno = user.displayName ??
-          user.email?.split('@').first ??
-          'Estudiante USC';
+      final nombreDueno = await ref.read(chatServiceProvider).miNombre();
+      final detalleUbicacion = _ubicacionActualController.text.trim();
 
       await objetoService.publicarObjeto(
         idDueno: user.uid,
@@ -121,9 +107,15 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
         titulo: _tituloController.text.trim(),
         descripcion: _descripcionController.text.trim(),
         tipo: _tipoSeleccionado,
-        etiquetaColor: _colorSeleccionado,
+        etiquetaColor: 'sin_color',
         lugarCampus: _lugarSeleccionado!,
-        imagenArchivo: _imagenArchivo,
+        dondeQuedo: esEncontrado
+            ? [
+                _dondeQuedo,
+                if (detalleUbicacion.isNotEmpty) detalleUbicacion,
+              ].join(': ')
+            : '',
+        imagen: _imagenArchivo,
       );
 
       if (!mounted) return;
@@ -133,13 +125,16 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
           backgroundColor: AppTheme.successColor,
         ),
       );
-      Navigator.pop(context);
+      Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error publicando objeto: $e'),
+          content: Text(
+            'No se pudo publicar: '
+            '${e.toString().replaceFirst('Exception: ', '').replaceFirst('Invalid argument(s): ', '')}',
+          ),
           backgroundColor: AppTheme.errorColor,
         ),
       );
@@ -151,7 +146,7 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
     final esEncontrado = _tipoSeleccionado == 'encontrado';
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: AppTheme.surfaceColor,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
@@ -221,12 +216,14 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
               TextFormField(
                 controller: _tituloController,
                 decoration: InputDecoration(
-                  hintText: esEncontrado ? 'Ej: Calculadora Casio fx-570' : 'Ej: Llaves con llavero rojo',
+                  hintText: esEncontrado
+                      ? 'Ej: Calculadora Casio fx-570'
+                      : 'Ej: Llaves con llavero rojo',
                   filled: true,
                   fillColor: Colors.white,
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: (val) {
@@ -235,62 +232,6 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   }
                   return null;
                 },
-              ),
-              const SizedBox(height: 20),
-
-              // 3. Etiquetado por Color (RF10)
-              const Text(
-                'Color representativo (Etiquetado)',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                  color: Color(0xFF1E293B),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 48,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _coloresDisponibles.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
-                  itemBuilder: (context, index) {
-                    final item = _coloresDisponibles[index];
-                    final seleccionado = _colorSeleccionado == item['nombre'];
-                    return InkWell(
-                      onTap: () => setState(() => _colorSeleccionado = item['nombre']),
-                      borderRadius: BorderRadius.circular(24),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: seleccionado ? AppTheme.primaryColor.withOpacity(0.1) : Colors.white,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: seleccionado ? AppTheme.primaryColor : Colors.grey.shade300,
-                            width: seleccionado ? 2 : 1,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 8,
-                              backgroundColor: item['color'] as Color,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              item['label'] as String,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: seleccionado ? FontWeight.bold : FontWeight.normal,
-                                color: const Color(0xFF1E293B),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
               ),
               const SizedBox(height: 20),
 
@@ -304,47 +245,60 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                value: _lugarSeleccionado,
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: Colors.white,
-                  prefixIcon: const Icon(Icons.location_on_outlined, color: AppTheme.primaryColor),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
-                  ),
-                ),
-                hint: const Text('Selecciona punto del campus'),
-                items: AppConstants.puntosCampus.map((lugar) {
-                  return DropdownMenuItem(value: lugar, child: Text(lugar, style: const TextStyle(fontSize: 13.5)));
-                }).toList(),
+              CampusPicker(
+                punto: _lugarSeleccionado,
                 onChanged: (val) => setState(() => _lugarSeleccionado = val),
               ),
+              if (esEncontrado) ...[
+                const SizedBox(height: 20),
+                DropdownButtonFormField<String>(
+                  initialValue: _dondeQuedo,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: '¿Dónde está el objeto?',
+                    prefixIcon: Icon(Icons.inventory_2_outlined),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'Lo tengo conmigo',
+                      child: Text('Lo tengo conmigo'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Lo dejé en objetos perdidos USC',
+                      child: Text('Lo dejé en objetos perdidos USC'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Lo dejé en otro lugar',
+                      child: Text('Lo dejé en otro lugar'),
+                    ),
+                  ],
+                  onChanged: (valor) {
+                    if (valor != null) setState(() => _dondeQuedo = valor);
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _ubicacionActualController,
+                  maxLength: 140,
+                  decoration: const InputDecoration(
+                    labelText: 'Detalle (opcional)',
+                    hintText: 'Ej. Caseta de objetos perdidos, parqueadero del Bloque 8',
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ],
               const SizedBox(height: 20),
 
-              // 5. Fotografía (RF10: obligatoria para encontrado, opcional para perdido)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    esEncontrado ? 'Fotografía (Obligatoria) *' : 'Fotografía (Opcional)',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      color: Color(0xFF1E293B),
-                    ),
-                  ),
-                  if (esEncontrado)
-                    const Text(
-                      'Requerida por RF10',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFFEF4444),
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                ],
+              Text(
+                esEncontrado ? 'Foto (obligatoria)' : 'Foto (opcional)',
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: Color(0xFF1E293B),
+                ),
               ),
               const SizedBox(height: 8),
 
@@ -353,11 +307,10 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(16),
-                      child: Image.file(
-                        _imagenArchivo!,
+                      child: VistaImagenSeleccionada(
+                        imagen: _imagenArchivo!,
                         height: 180,
                         width: double.infinity,
-                        fit: BoxFit.cover,
                       ),
                     ),
                     Positioned(
@@ -367,44 +320,32 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                         backgroundColor: Colors.black54,
                         radius: 18,
                         child: IconButton(
-                          icon: const Icon(Icons.close, color: Colors.white, size: 18),
-                          onPressed: () => setState(() => _imagenArchivo = null),
+                          icon: const Icon(
+                            Icons.close,
+                            color: Colors.white,
+                            size: 18,
+                          ),
+                          onPressed: () =>
+                              setState(() => _imagenArchivo = null),
                         ),
                       ),
                     ),
                   ],
                 )
               else
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _seleccionarFoto(ImageSource.camera),
-                        icon: const Icon(Icons.camera_alt, color: AppTheme.primaryColor),
-                        label: const Text('Cámara'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _eligiendoFoto ? null : _seleccionarFoto,
+                    icon: const Icon(Icons.add_a_photo_outlined, color: AppTheme.primaryColor),
+                    label: const Text('Cámara · Galería · Biblioteca de la app'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _seleccionarFoto(ImageSource.gallery),
-                        icon: const Icon(Icons.photo_library, color: AppTheme.primaryColor),
-                        label: const Text('Galería'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               const SizedBox(height: 20),
 
@@ -425,9 +366,9 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                   hintText: 'Describe características, marcas particulares, horario aproximado...',
                   filled: true,
                   fillColor: Colors.white,
-                  border: OutlineInputBorder(
+                  border: BordeCampo(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: Colors.grey.shade300),
+                    borderSide: BorderSide.none,
                   ),
                 ),
                 validator: (val) {
@@ -444,7 +385,9 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton(
-                  onPressed: _isLoading ? null : _publicarObjeto,
+                  onPressed: _isLoading || _eligiendoFoto
+                      ? null
+                      : _publicarObjeto,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.primaryColor,
                     shape: RoundedRectangleBorder(
@@ -452,16 +395,31 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
                     ),
                     elevation: 4,
                   ),
-                  child: _isLoading
-                      ? const CircularProgressIndicator(color: Colors.white)
-                      : const Text(
-                          'Publicar Objeto',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: _isLoading
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              SizedBox(width: 10),
+                              Text('Publicando reporte…'),
+                            ],
+                          )
+                        : const Text(
+                            'Publicar Objeto',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
                           ),
-                        ),
+                  ),
                 ),
               ),
             ],
@@ -484,16 +442,17 @@ class _ReportarObjetoScreenState extends ConsumerState<ReportarObjetoScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
         decoration: BoxDecoration(
-          color: seleccionado ? colorActivo.withOpacity(0.08) : Colors.white,
+          color: seleccionado ? colorActivo.withValues(alpha: 0.16) : Colors.white,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: seleccionado ? colorActivo : Colors.grey.shade200,
-            width: seleccionado ? 2 : 1,
-          ),
+          boxShadow: seleccionado ? null : AppTheme.sombraSuave,
         ),
         child: Column(
           children: [
-            Icon(icono, color: seleccionado ? colorActivo : const Color(0xFF64748B), size: 28),
+            Icon(
+              icono,
+              color: seleccionado ? colorActivo : const Color(0xFF64748B),
+              size: 28,
+            ),
             const SizedBox(height: 8),
             Text(
               label,
