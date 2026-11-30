@@ -10,8 +10,10 @@ import 'config/app_theme.dart';
 import 'firebase_options.dart';
 import 'screens/auth/welcome_screen.dart';
 import 'screens/home/home_shell.dart';
+import 'services/auth_service.dart';
 import 'services/notificacion_service.dart';
 import 'services/push_service.dart';
+import 'services/sesion_recordada.dart';
 
 /// Llave global para navegar desde notificaciones.
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -33,6 +35,15 @@ void main() async {
   try {
     await initializeDateFormatting('es_CO');
   } catch (_) {}
+  // «Recordarme» desmarcado: la sesión anterior se cierra al abrir la app.
+  try {
+    if (FirebaseAuth.instance.currentUser != null &&
+        !await SesionRecordada.recordar()) {
+      await AuthService().cerrarSesion();
+    }
+  } catch (e) {
+    debugPrint('No se pudo cerrar la sesión no recordada: $e');
+  }
   runApp(const ProviderScope(child: FavoresUscApp()));
   // El permiso de notificaciones se pide sin bloquear el arranque.
   final notificaciones = NotificacionService.instancia;

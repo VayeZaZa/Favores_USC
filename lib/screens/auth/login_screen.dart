@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../config/app_theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/sesion_recordada.dart';
 import '../../utils/validators.dart';
 import 'favores_brand.dart';
 import '../home/home_shell.dart';
@@ -35,8 +36,32 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _isLoading = false;
   bool _obscurePassword = true;
-  bool _rememberMe = false;
+  bool _rememberMe = true;
   String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargarRecordado();
+  }
+
+  /// Escribe el correo guardado si la última vez se marcó «Recordarme».
+  Future<void> _cargarRecordado() async {
+    if ((widget.correoInicial ?? '').isNotEmpty) return;
+    final recordar = await SesionRecordada.recordar();
+    final correo = await SesionRecordada.correo();
+    final contrasena = recordar ? await SesionRecordada.contrasena() : null;
+    if (!mounted) return;
+    setState(() {
+      _rememberMe = recordar;
+      if (correo != null && _correoController.text.isEmpty) {
+        _correoController.text = correo;
+        if (contrasena != null && _passwordController.text.isEmpty) {
+          _passwordController.text = contrasena;
+        }
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -57,6 +82,11 @@ class _LoginScreenState extends State<LoginScreen> {
       final usuario = await _authService.iniciarSesion(
         correo: _correoController.text,
         password: _passwordController.text,
+      );
+      await SesionRecordada.guardar(
+        recordar: _rememberMe,
+        correo: _correoController.text,
+        contrasena: _passwordController.text,
       );
 
       if (!mounted) return;
@@ -293,11 +323,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 4),
-                                    const Text(
-                                      'Recordarme',
-                                      style: TextStyle(
-                                        color: _softBlue,
-                                        fontSize: 11,
+                                    GestureDetector(
+                                      onTap: () => setState(
+                                        () => _rememberMe = !_rememberMe,
+                                      ),
+                                      child: const Text(
+                                        'Recordarme',
+                                        style: TextStyle(
+                                          color: _softBlue,
+                                          fontSize: 11,
+                                        ),
                                       ),
                                     ),
                                   ],
