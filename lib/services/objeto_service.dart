@@ -105,8 +105,9 @@ class ObjetoService {
         .map(
           (s) => s.docs
               .map((d) => ObjetoModel.fromMap(d.data(), d.id))
-              // Registros incompletos (sin título) no se muestran.
-              .where((o) => o.titulo.trim().isNotEmpty)
+              // Registros incompletos no se muestran: sin dueño no se pueden
+              // reclamar ni confirmar.
+              .where((o) => o.titulo.trim().isNotEmpty && o.idDueno.isNotEmpty)
               .toList(),
         );
   }

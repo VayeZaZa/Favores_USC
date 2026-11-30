@@ -197,10 +197,6 @@ class AuthService {
     }
   }
 
-  Future<void> enviarEnlaceRecuperacion({required String correo}) async {
-    await _auth.sendPasswordResetEmail(email: correo.trim().toLowerCase());
-  }
-
   Future<void> cerrarSesion() async {
     await _auth.signOut();
   }

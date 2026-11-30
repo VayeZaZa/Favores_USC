@@ -56,11 +56,16 @@ class _FavoresFeedScreenState extends ConsumerState<FavoresFeedScreen> {
     final seguimiento = currentUser == null
         ? null
         : ref.watch(seguimientoFavorProvider(currentUser.uid));
-    final favoresVisibles = seguimiento == null || seguimiento.esPublicado
-        ? feedState.favores
-        : feedState.favores
-              .where((favor) => favor.id != seguimiento.id)
-              .toList();
+    // Un favor sin autor no se puede aceptar ni validar: no se muestra.
+    final favoresVisibles = feedState.favores
+        .where(
+          (favor) =>
+              favor.idAutor.isNotEmpty &&
+              (seguimiento == null ||
+                  seguimiento.esPublicado ||
+                  favor.id != seguimiento.id),
+        )
+        .toList();
     final resumen = currentUser == null
         ? null
         : ref.watch(resumenFavoresUsuarioProvider(currentUser.uid)).valueOrNull;

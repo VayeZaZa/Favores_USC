@@ -81,40 +81,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _handlePasswordRecovery() async {
-    final emailError = Validators.validateEmail(_correoController.text);
-    if (emailError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Escribe tu correo primero. $emailError'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-      return;
-    }
-
-    try {
-      await _authService.enviarEnlaceRecuperacion(
-        correo: _correoController.text,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enviamos un enlace para restablecer tu contraseña.'),
-          backgroundColor: AppTheme.successColor,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('No pudimos enviar el enlace: $e'),
-          backgroundColor: AppTheme.errorColor,
-        ),
-      );
-    }
-  }
-
   void _openRegister() {
     Navigator.push(
       context,
@@ -332,29 +298,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                       style: TextStyle(
                                         color: _softBlue,
                                         fontSize: 11,
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: TextButton(
-                                          onPressed: _handlePasswordRecovery,
-                                          style: TextButton.styleFrom(
-                                            foregroundColor: Colors.white,
-                                            padding: EdgeInsets.zero,
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
-                                            textStyle: const TextStyle(
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                          child: const Text(
-                                            '¿Olvidaste tu contraseña?',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
                                       ),
                                     ),
                                   ],

@@ -32,7 +32,6 @@ class _PerfilScreenState extends State<PerfilScreen> {
   final _perfilService = PerfilService();
   bool _subiendoFoto = false;
   bool _cerrandoSesion = false;
-  bool _enviandoEnlace = false;
   Future<List<FavorModel>>? _favoresFuture;
 
   String? get _uid => _authService.currentUser?.uid;
@@ -475,20 +474,24 @@ class _PerfilScreenState extends State<PerfilScreen> {
       children: [
         Icon(icono, color: _softBlue, size: 19),
         const SizedBox(width: 11),
-        Expanded(
-          child: Text(
-            etiqueta,
-            style: const TextStyle(color: _softBlue, fontSize: 13),
-          ),
+        Text(
+          etiqueta,
+          style: const TextStyle(color: _softBlue, fontSize: 13),
         ),
-        Flexible(
-          child: Text(
-            valor,
-            textAlign: TextAlign.end,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+        const SizedBox(width: 12),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              valor,
+              maxLines: 1,
+              softWrap: false,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -508,42 +511,9 @@ class _PerfilScreenState extends State<PerfilScreen> {
           _dato(Icons.mail_outline, 'Correo', estado),
           const SizedBox(height: 6),
           _dato(Icons.verified_user_outlined, 'Estado', 'Activa'),
-          TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: _gold),
-            icon: const Icon(Icons.key_rounded),
-            label: const Text('Restablecer contraseña'),
-            onPressed: correo.isEmpty || _enviandoEnlace
-                ? null
-                : () => _confirmarRecuperacion(correo),
-          ),
         ],
       ),
     );
-  }
-
-  Future<void> _confirmarRecuperacion(String correo) async {
-    final enviar = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Restablecer contraseña'),
-        content: Text('Te enviaremos un enlace a $correo.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Enviar enlace')),
-        ],
-      ),
-    );
-    if (!mounted || enviar != true || _enviandoEnlace) return;
-    setState(() => _enviandoEnlace = true);
-    var mensaje = 'Revisa tu correo para cambiar la contraseña.';
-    try {
-      await _authService.enviarEnlaceRecuperacion(correo: correo);
-    } catch (_) {
-      mensaje = 'No se pudo enviar el enlace. Intenta más tarde.';
-    }
-    if (!mounted) return;
-    setState(() => _enviandoEnlace = false);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(mensaje)));
   }
 
   Widget _seccionFavores(String uid) {
